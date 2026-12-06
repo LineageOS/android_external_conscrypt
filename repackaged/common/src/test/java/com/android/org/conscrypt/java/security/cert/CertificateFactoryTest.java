@@ -79,9 +79,7 @@ import javax.security.auth.x500.X500Principal;
 
 import tests.util.ServiceTester;
 
-/**
- * @hide This class is not part of the Android public SDK API
- */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @RunWith(JUnit4.class)
 public class CertificateFactoryTest {
     // BEGIN Android-Added: Allow access to deprecated BC algorithms.
@@ -671,7 +669,7 @@ public class CertificateFactoryTest {
         List<X509Certificate> duplicatedCerts = new ArrayList<>(certs);
         duplicatedCerts.add(cert2.certificate);
 
-        Provider[] providers = Security.getProviders("CertificateFactory.X509");
+        Provider[] providers = ServiceTester.getProviders("CertificateFactory.X509");
         for (Provider p : providers) {
             final CertificateFactory cf = CertificateFactory.getInstance("X.509", p);
 
@@ -802,9 +800,7 @@ public class CertificateFactoryTest {
         assertEquals(providerName, actualPath, output);
     }
 
-    /**
-     * @hide This class is not part of the Android public SDK API
-     */
+    @android.annotation.Hide // This class is not part of the Android public SDK API
     public static class KeyHolder {
         public X509Certificate certificate;
 

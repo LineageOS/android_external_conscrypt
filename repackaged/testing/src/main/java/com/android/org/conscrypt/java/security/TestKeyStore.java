@@ -91,8 +91,8 @@ import javax.security.auth.x500.X500Principal;
  * <p>
  * Creating a key store is relatively slow, so a singleton instance is
  * accessible via TestKeyStore.get().
- * @hide This class is not part of the Android public SDK API
  */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 public final class TestKeyStore {
     /** Size of DSA keys to generate for testing. */
     private static final int DSA_KEY_SIZE_BITS = 1024;
@@ -101,7 +101,7 @@ public final class TestKeyStore {
     private static final int EC_KEY_SIZE_BITS = 256;
 
     /** Size of RSA keys to generate for testing. */
-    private static final int RSA_KEY_SIZE_BITS = 1024;
+    private static final int RSA_KEY_SIZE_BITS = 2048;
 
     // Generated with: openssl dhparam -C 1024
     private static final BigInteger DH_PARAMS_P = new BigInteger(
@@ -376,8 +376,8 @@ public final class TestKeyStore {
      * Creates KeyStores containing the requested key types. Since key
      * generation can be expensive, most tests should reuse the RSA-only
      * singleton instance returned by TestKeyStore.get.
-     * @hide This class is not part of the Android public SDK API
      */
+    @android.annotation.Hide // This class is not part of the Android public SDK API
     public static class Builder {
         private String[] keyAlgorithms = {"RSA"};
         private char[] storePassword;

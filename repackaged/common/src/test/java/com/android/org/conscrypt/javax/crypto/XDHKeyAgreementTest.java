@@ -11,16 +11,17 @@ import java.security.KeyFactory;
 import java.security.PrivateKey;
 import java.security.Provider;
 import java.security.PublicKey;
-import java.security.Security;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 
 import javax.crypto.KeyAgreement;
 
+import tests.util.ServiceTester;
+
 /**
  * Tests for all registered X25519 and X448 {@link KeyAgreement} providers.
- * @hide This class is not part of the Android public SDK API
  */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @RunWith(JUnit4.class)
 public class XDHKeyAgreementTest {
     private static final byte[] RFC_7748_X25519_OUR_PRIV_KEY = new byte[] {
@@ -97,7 +98,7 @@ public class XDHKeyAgreementTest {
     @Test
     public void test_XDHKeyAgreement() throws Exception {
         final String keyAgreementAlgorithm = String.format("KeyAgreement.%s", getAlgorithm());
-        for (Provider p : Security.getProviders(keyAgreementAlgorithm)) {
+        for (Provider p : ServiceTester.getProviders(keyAgreementAlgorithm)) {
             // Skip testing Android Keystore as it's covered by CTS tests.
             if ("AndroidKeyStore".equals(p.getName())) {
                 continue;

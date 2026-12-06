@@ -16,7 +16,7 @@
 
 package android.security.net.config;
 
-import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.SystemApi;
 import android.content.Context;
@@ -32,20 +32,15 @@ import java.security.Security;
  * NetworkSecurityConfig}. The {@link #install} method is invoked at app startup, and the {@link
  * NetworkSecurityConfigProvider} will add itself on the top of the list of security provider. The
  * {@link #handleNewApplication} is used to handle apps inside shared processes.
- *
- * @hide
  */
 // TODO(b/451602565): remove this class from System APIs.
-@FlaggedApi(com.android.org.conscrypt.net.flags.Flags.FLAG_NETWORK_SECURITY_CONFIG)
 @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
 public final class NetworkSecurityConfigProvider extends Provider {
     private static final String LOG_TAG = "nsconfig";
     private static final String PREFIX =
             NetworkSecurityConfigProvider.class.getPackage().getName() + ".";
 
-    /**
-     * @hide
-     */
+    @Hide
     public NetworkSecurityConfigProvider() {
         // TODO: More clever name than this
         super("AndroidNSSP", 1.0, "Android Network Security Policy Provider");

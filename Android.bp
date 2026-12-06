@@ -15,6 +15,7 @@
 //
 
 package {
+    default_team: "trendy_team_java_core_libraries",
     default_visibility: [
         ":__subpackages__",
     ],
@@ -148,6 +149,7 @@ cc_library_host_shared {
         "//build/make/tools/signapk",
         "//cts/hostsidetests/library", // from CtsUseNativeLibraryBuildPackage
         "//tools/apksig",
+        "//system/apex/tools",
         "//vendor:__subpackages__",
     ],
     defaults: ["conscrypt_global"],
@@ -264,7 +266,7 @@ java_aconfig_library {
     min_sdk_version: "30",
     installable: false,
     visibility: [
-        "//cts/tests/netsec:__subpackages__",
+        "//cts/tests:__subpackages__",
         "//frameworks/base",
         "//external/conscrypt/nsc/tests",
     ],
@@ -476,12 +478,6 @@ java_sdk_library {
     api_lint: {
         enabled: true,
     },
-    droiddoc_options: [
-        "--hide-annotation libcore.api.Hide",
-        // Include the "public" API in the "platform" API.
-        "--show-unannotated",
-        "--show-single-annotation libcore.api.CorePlatformApi\\(status=libcore.api.CorePlatformApi.Status.STABLE\\)",
-    ],
 
     public: {
         // Select api-surface defined in build/soong/java/metalava/main-config.xml
@@ -560,8 +556,6 @@ java_sdk_library {
     // Emit nullability annotations from the source to the stub files.
     annotations_enabled: true,
 
-    java_version: "1.9",
-
     sdk_version: "none",
     system_modules: "art-module-public-api-stubs-system-modules",
     dist_group: "android",
@@ -615,10 +609,6 @@ java_sdk_library {
     api_dir: "api/intra",
     api_only: true,
     annotations_enabled: true,
-    droiddoc_options: [
-        "--hide-annotation libcore.api.Hide",
-        "--show-single-annotation libcore.api.IntraCoreApi",
-    ],
 
     public: {
         // Select api-surface defined in build/soong/java/metalava/main-config.xml
@@ -667,6 +657,9 @@ java_sdk_library {
     static_libs: [
         "android.security.flags-aconfig-java-export",
     ],
+    stub_only_libs: [
+        "conscrypt.module.platform.api.stubs",
+    ],
     jarjar_rules: "conscrypt-nsc-jarjar-rules.txt",
 
     api_dir: "api/nsc",
@@ -690,11 +683,7 @@ platform_compat_config {
     name: "framework-conscrypt-nsc-compat-config",
     src: ":framework-conscrypt-nsc",
 
-    // Disable when NSC implementation in Conscrypt is not active.
-    enabled: select(release_flag("RELEASE_CONSCRYPT_NSC"), {
-        true: true,
-        default: false,
-    }),
+    enabled: true,
 }
 
 // Platform conscrypt crypto JNI library
@@ -858,7 +847,7 @@ filegroup {
     name: "conscrypt-all-test-files",
     srcs: [
         "repackaged/platform/src/test/java/**/*.java",
-        "repackaged/common/src/test/java//**/*.java",
+        "repackaged/common/src/test/java/**/*.java",
         "publicapi/src/test/java/**/*.java",
     ],
 }
@@ -925,6 +914,7 @@ java_test {
         "core-test-rules",
         "junit",
         "mockito-target-minus-junit4",
+        "framework-annotations-lib",
         "framework-statsd.stubs.module_lib",
     ],
 
@@ -932,8 +922,10 @@ java_test {
         "bouncycastle-unbundled",
         "bouncycastle-bcpkix-unbundled",
         "bouncycastle-ocsp-unbundled",
+        "conscrypt-expectations-jar",
         "flag-junit",
         "networksecurity-aconfig-flags-lib",
+        "truth",
     ],
     jarjar_rules: "test-support/aconfig-flags-repackage-for-test-jarjar-rules.txt",
     javacflags: [
@@ -952,6 +944,17 @@ java_test {
         },
     },
     java_version: "1.8",
+}
+
+java_genrule {
+    name: "conscrypt-non-cts-tests-txt",
+    srcs: [
+        ":conscrypt-skippedCtsTest-manual-base-jar",
+        ":conscrypt-tests{.jar}",
+    ],
+    tools: ["non-cts-json-generator"],
+    out: ["conscrypt-non-cts-tests.txt"],
+    cmd: "$(location non-cts-json-generator) $(in) > $(out)",
 }
 
 // Conscrypt private tests. These tests relies on private APIs. Prefer adding
@@ -979,6 +982,7 @@ android_test {
         "core-test-rules",
         "junit",
         "mockito-target-minus-junit4",
+        "framework-annotations-lib",
         "framework-statsd.stubs.module_lib",
     ],
 
@@ -993,6 +997,45 @@ android_test {
         "truth",
     ],
     java_version: "1.8",
+    test_suites: ["general-tests"],
+}
+
+java_test_host {
+    name: "ConscryptOpenJDKHostTests",
+
+    srcs: [
+        "openjdk/src/test/java/**/*.java",
+        "testing/src/**/*.java",
+    ],
+    java_resource_dirs: [
+        "openjdk/src/test/resources",
+        "common/src/test/resources",
+    ],
+
+    exclude_srcs: [
+        "openjdk/src/test/java/org/conscrypt/ConscryptOpenJdkSuite.java",
+        "openjdk/src/test/java/org/conscrypt/ConscryptAndroidSuite.java",
+        "openjdk/src/test/java/org/conscrypt/ConscryptAndroidWithoutTlsSuite.java",
+        "openjdk/src/test/java/org/conscrypt/ConscryptTest.java",
+        "openjdk/src/test/java/org/conscrypt/RenegotiationTest.java",
+    ],
+
+    static_libs: [
+        "conscrypt-unbundled",
+        "junit",
+        "mockito-host",
+        "objenesis",
+        "bouncycastle-unbundled",
+        "bouncycastle-bcpkix-unbundled",
+        "bouncycastle-ocsp-unbundled",
+    ],
+
+    jni_libs: [
+        "libconscrypt_openjdk_jni",
+    ],
+
+    javacflags: ["-Xmaxerrs 9999999"],
+
     test_suites: ["general-tests"],
 }
 
@@ -1013,6 +1056,7 @@ java_test {
         "bouncycastle-bcpkix-unbundled",
         "bouncycastle-ocsp-unbundled",
         "caliper-api-target",
+        "framework-annotations-lib",
     ],
 
     javacflags: [
@@ -1092,27 +1136,20 @@ module_exports {
     },
 }
 
-java_library {
+java_stats_log_library {
     name: "conscrypt-statslog-java",
-    srcs: [
-        ":conscrypt-statslog-java-gen",
-    ],
+    module_name: "conscrypt",
+    package_name: "com.android.org.conscrypt.metrics",
+    class_name: "ConscryptStatsLog",
     libs: [
         "framework-statsd.stubs.module_lib",
-        "androidx.annotation_annotation",
     ],
     sdk_version: "system_server_current",
     min_sdk_version: "30",
     apex_available: [
         "com.android.conscrypt",
+        "test_com.android.conscrypt",
     ],
-}
-
-genrule {
-    name: "conscrypt-statslog-java-gen",
-    tools: ["stats-log-api-gen"],
-    cmd: "$(location stats-log-api-gen) --java $(out) --module conscrypt --javaPackage com.android.org.conscrypt.metrics --javaClass ConscryptStatsLog",
-    out: ["repackaged/common/src/main/java/com/android/org/conscrypt/metrics/ConscryptStatsLog.java"],
 }
 
 genrule {

@@ -21,32 +21,16 @@ import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.security.PublicKey;
-import java.security.spec.EncodedKeySpec;
-import java.security.spec.InvalidKeySpecException;
 import java.util.Arrays;
 
-/**
- * An SLH-DSA public key.
- * @hide This class is not part of the Android public SDK API
- */
+/** An SLH-DSA public key. */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 public class OpenSslSlhDsaPublicKey implements PublicKey {
     private static final long serialVersionUID = 0x4589aa00e279d127L;
 
     static final int PUBLIC_KEY_SIZE_BYTES = 32;
 
     private final byte[] raw;
-
-    public OpenSslSlhDsaPublicKey(EncodedKeySpec keySpec) throws InvalidKeySpecException {
-        byte[] encoded = keySpec.getEncoded();
-        if ("raw".equalsIgnoreCase(keySpec.getFormat())) {
-            if (encoded.length != PUBLIC_KEY_SIZE_BYTES) {
-                throw new InvalidKeySpecException("Invalid key size");
-            }
-            raw = encoded;
-        } else {
-            throw new InvalidKeySpecException("Encoding must be in raw format");
-        }
-    }
 
     public OpenSslSlhDsaPublicKey(byte[] raw) {
         if (raw.length != PUBLIC_KEY_SIZE_BYTES) {
@@ -62,15 +46,15 @@ public class OpenSslSlhDsaPublicKey implements PublicKey {
 
     @Override
     public String getFormat() {
-        throw new UnsupportedOperationException("getFormat() not yet supported");
+        return "X.509";
     }
 
     @Override
     public byte[] getEncoded() {
-        throw new UnsupportedOperationException("getEncoded() not yet supported");
+        return ArrayUtils.concat(OpenSslSlhDsaKeyFactory.x509Preamble, raw);
     }
 
-    byte[] getRaw() {
+    public byte[] getRaw() {
         if (raw == null) {
             throw new IllegalStateException("key is destroyed");
         }

@@ -242,6 +242,9 @@ public final class OpenSSLProvider extends Provider {
         put("Alg.Alias.KeyPairGenerator.Ed25519", "EdDSA");
 
         put("KeyPairGenerator.ML-DSA", PREFIX + "OpenSslMlDsaKeyPairGenerator$MlDsa");
+        put("KeyPairGenerator.ML-DSA-44", PREFIX + "OpenSslMlDsaKeyPairGenerator$MlDsa44");
+        put("Alg.Alias.KeyPairGenerator.2.16.840.1.101.3.4.3.17", "ML-DSA-44");
+        put("Alg.Alias.KeyPairGenerator.OID.2.16.840.1.101.3.4.3.17", "ML-DSA-44");
         put("KeyPairGenerator.ML-DSA-65", PREFIX + "OpenSslMlDsaKeyPairGenerator$MlDsa65");
         put("Alg.Alias.KeyPairGenerator.2.16.840.1.101.3.4.3.18", "ML-DSA-65");
         put("Alg.Alias.KeyPairGenerator.OID.2.16.840.1.101.3.4.3.18", "ML-DSA-65");
@@ -249,8 +252,58 @@ public final class OpenSSLProvider extends Provider {
         put("Alg.Alias.KeyPairGenerator.2.16.840.1.101.3.4.3.19", "ML-DSA-87");
         put("Alg.Alias.KeyPairGenerator.OID.2.16.840.1.101.3.4.3.19", "ML-DSA-87");
 
+        put("KeyPairGenerator.MLDSA44-RSA2048-PSS-SHA256",
+            PREFIX + "OpenSslCompositeMlDsaKeyPairGenerator$Mldsa44Rsa2048PssSha256");
+        put("Alg.Alias.KeyPairGenerator.1.3.6.1.5.5.7.6.37", "MLDSA44-RSA2048-PSS-SHA256");
+        put("KeyPairGenerator.MLDSA44-RSA2048-PKCS15-SHA256",
+            PREFIX + "OpenSslCompositeMlDsaKeyPairGenerator$Mldsa44Rsa2048Pkcs15Sha256");
+        put("Alg.Alias.KeyPairGenerator.1.3.6.1.5.5.7.6.38", "MLDSA44-RSA2048-PKCS15-SHA256");
+        put("KeyPairGenerator.MLDSA44-Ed25519-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyPairGenerator$Mldsa44Ed25519Sha512");
+        put("Alg.Alias.KeyPairGenerator.1.3.6.1.5.5.7.6.39", "MLDSA44-Ed25519-SHA512");
+        put("KeyPairGenerator.MLDSA44-ECDSA-P256-SHA256",
+            PREFIX + "OpenSslCompositeMlDsaKeyPairGenerator$Mldsa44EcdsaP256Sha256");
+        put("Alg.Alias.KeyPairGenerator.1.3.6.1.5.5.7.6.40", "MLDSA44-ECDSA-P256-SHA256");
+        put("KeyPairGenerator.MLDSA65-Ed25519-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyPairGenerator$Mldsa65Ed25519Sha512");
+        put("Alg.Alias.KeyPairGenerator.1.3.6.1.5.5.7.6.48", "MLDSA65-Ed25519-SHA512");
+        put("KeyPairGenerator.MLDSA65-RSA3072-PSS-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyPairGenerator$Mldsa65Rsa3072PssSha512");
+        put("Alg.Alias.KeyPairGenerator.1.3.6.1.5.5.7.6.41", "MLDSA65-RSA3072-PSS-SHA512");
+        put("KeyPairGenerator.MLDSA65-RSA3072-PKCS15-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyPairGenerator$Mldsa65Rsa3072Pkcs15Sha512");
+        put("Alg.Alias.KeyPairGenerator.1.3.6.1.5.5.7.6.42", "MLDSA65-RSA3072-PKCS15-SHA512");
+        put("KeyPairGenerator.MLDSA65-RSA4096-PSS-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyPairGenerator$Mldsa65Rsa4096PssSha512");
+        put("Alg.Alias.KeyPairGenerator.1.3.6.1.5.5.7.6.43", "MLDSA65-RSA4096-PSS-SHA512");
+        put("KeyPairGenerator.MLDSA65-RSA4096-PKCS15-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyPairGenerator$Mldsa65Rsa4096Pkcs15Sha512");
+        put("Alg.Alias.KeyPairGenerator.1.3.6.1.5.5.7.6.44", "MLDSA65-RSA4096-PKCS15-SHA512");
+        put("KeyPairGenerator.MLDSA65-ECDSA-P256-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyPairGenerator$Mldsa65EcdsaP256Sha512");
+        put("Alg.Alias.KeyPairGenerator.1.3.6.1.5.5.7.6.45", "MLDSA65-ECDSA-P256-SHA512");
+        put("KeyPairGenerator.MLDSA65-ECDSA-P384-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyPairGenerator$Mldsa65EcdsaP384Sha512");
+        put("Alg.Alias.KeyPairGenerator.1.3.6.1.5.5.7.6.46", "MLDSA65-ECDSA-P384-SHA512");
+        put("KeyPairGenerator.MLDSA87-ECDSA-P384-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyPairGenerator$Mldsa87EcdsaP384Sha512");
+        put("Alg.Alias.KeyPairGenerator.1.3.6.1.5.5.7.6.49", "MLDSA87-ECDSA-P384-SHA512");
+        put("KeyPairGenerator.MLDSA87-RSA3072-PSS-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyPairGenerator$Mldsa87Rsa3072PssSha512");
+        put("Alg.Alias.KeyPairGenerator.1.3.6.1.5.5.7.6.52", "MLDSA87-RSA3072-PSS-SHA512");
+        put("KeyPairGenerator.MLDSA87-RSA4096-PSS-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyPairGenerator$Mldsa87Rsa4096PssSha512");
+        put("Alg.Alias.KeyPairGenerator.1.3.6.1.5.5.7.6.53", "MLDSA87-RSA4096-PSS-SHA512");
+        put("KeyPairGenerator.MLDSA87-ECDSA-P521-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyPairGenerator$Mldsa87EcdsaP521Sha512");
+        put("Alg.Alias.KeyPairGenerator.1.3.6.1.5.5.7.6.54", "MLDSA87-ECDSA-P521-SHA512");
+
         // We don't support SLH-DSA, because it's not clear which algorithm to use.
         put("KeyPairGenerator.SLH-DSA-SHA2-128S", PREFIX + "OpenSslSlhDsaKeyPairGenerator");
+
+        put("KeyPairGenerator.ML-KEM", PREFIX + "OpenSslMlKemKeyPairGenerator$MlKem");
+        put("KeyPairGenerator.ML-KEM-768", PREFIX + "OpenSslMlKemKeyPairGenerator$MlKem768");
+        put("KeyPairGenerator.ML-KEM-1024", PREFIX + "OpenSslMlKemKeyPairGenerator$MlKem1024");
 
         put("KeyPairGenerator.XWING", PREFIX + "OpenSslXwingKeyPairGenerator");
 
@@ -273,6 +326,9 @@ public final class OpenSSLProvider extends Provider {
         put("Alg.Alias.KeyFactory.Ed25519", "EdDSA");
 
         put("KeyFactory.ML-DSA", PREFIX + "OpenSslMlDsaKeyFactory$MlDsa");
+        put("KeyFactory.ML-DSA-44", PREFIX + "OpenSslMlDsaKeyFactory$MlDsa44");
+        put("Alg.Alias.KeyFactory.2.16.840.1.101.3.4.3.17", "ML-DSA-44");
+        put("Alg.Alias.KeyFactory.OID.2.16.840.1.101.3.4.3.17", "ML-DSA-44");
         put("KeyFactory.ML-DSA-65", PREFIX + "OpenSslMlDsaKeyFactory$MlDsa65");
         put("Alg.Alias.KeyFactory.2.16.840.1.101.3.4.3.18", "ML-DSA-65");
         put("Alg.Alias.KeyFactory.OID.2.16.840.1.101.3.4.3.18", "ML-DSA-65");
@@ -280,8 +336,58 @@ public final class OpenSSLProvider extends Provider {
         put("Alg.Alias.KeyFactory.2.16.840.1.101.3.4.3.19", "ML-DSA-87");
         put("Alg.Alias.KeyFactory.OID.2.16.840.1.101.3.4.3.19", "ML-DSA-87");
 
+        put("KeyFactory.MLDSA44-RSA2048-PSS-SHA256",
+            PREFIX + "OpenSslCompositeMlDsaKeyFactory$Mldsa44Rsa2048PssSha256");
+        put("Alg.Alias.KeyFactory.1.3.6.1.5.5.7.6.37", "MLDSA44-RSA2048-PSS-SHA256");
+        put("KeyFactory.MLDSA44-RSA2048-PKCS15-SHA256",
+            PREFIX + "OpenSslCompositeMlDsaKeyFactory$Mldsa44Rsa2048Pkcs15Sha256");
+        put("Alg.Alias.KeyFactory.1.3.6.1.5.5.7.6.38", "MLDSA44-RSA2048-PKCS15-SHA256");
+        put("KeyFactory.MLDSA44-Ed25519-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyFactory$Mldsa44Ed25519Sha512");
+        put("Alg.Alias.KeyFactory.1.3.6.1.5.5.7.6.39", "MLDSA44-Ed25519-SHA512");
+        put("KeyFactory.MLDSA44-ECDSA-P256-SHA256",
+            PREFIX + "OpenSslCompositeMlDsaKeyFactory$Mldsa44EcdsaP256Sha256");
+        put("Alg.Alias.KeyFactory.1.3.6.1.5.5.7.6.40", "MLDSA44-ECDSA-P256-SHA256");
+        put("KeyFactory.MLDSA65-RSA3072-PSS-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyFactory$Mldsa65Rsa3072PssSha512");
+        put("Alg.Alias.KeyFactory.1.3.6.1.5.5.7.6.41", "MLDSA65-RSA3072-PSS-SHA512");
+        put("KeyFactory.MLDSA65-RSA3072-PKCS15-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyFactory$Mldsa65Rsa3072Pkcs15Sha512");
+        put("Alg.Alias.KeyFactory.1.3.6.1.5.5.7.6.42", "MLDSA65-RSA3072-PKCS15-SHA512");
+        put("KeyFactory.MLDSA65-RSA4096-PSS-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyFactory$Mldsa65Rsa4096PssSha512");
+        put("Alg.Alias.KeyFactory.1.3.6.1.5.5.7.6.43", "MLDSA65-RSA4096-PSS-SHA512");
+        put("KeyFactory.MLDSA65-RSA4096-PKCS15-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyFactory$Mldsa65Rsa4096Pkcs15Sha512");
+        put("Alg.Alias.KeyFactory.1.3.6.1.5.5.7.6.44", "MLDSA65-RSA4096-PKCS15-SHA512");
+        put("KeyFactory.MLDSA65-ECDSA-P256-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyFactory$Mldsa65EcdsaP256Sha512");
+        put("Alg.Alias.KeyFactory.1.3.6.1.5.5.7.6.45", "MLDSA65-ECDSA-P256-SHA512");
+        put("KeyFactory.MLDSA65-ECDSA-P384-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyFactory$Mldsa65EcdsaP384Sha512");
+        put("Alg.Alias.KeyFactory.1.3.6.1.5.5.7.6.46", "MLDSA65-ECDSA-P384-SHA512");
+        put("KeyFactory.MLDSA65-Ed25519-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyFactory$Mldsa65Ed25519Sha512");
+        put("Alg.Alias.KeyFactory.1.3.6.1.5.5.7.6.48", "MLDSA65-Ed25519-SHA512");
+        put("KeyFactory.MLDSA87-ECDSA-P384-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyFactory$Mldsa87EcdsaP384Sha512");
+        put("Alg.Alias.KeyFactory.1.3.6.1.5.5.7.6.49", "MLDSA87-ECDSA-P384-SHA512");
+        put("KeyFactory.MLDSA87-RSA3072-PSS-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyFactory$Mldsa87Rsa3072PssSha512");
+        put("Alg.Alias.KeyFactory.1.3.6.1.5.5.7.6.52", "MLDSA87-RSA3072-PSS-SHA512");
+        put("KeyFactory.MLDSA87-RSA4096-PSS-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyFactory$Mldsa87Rsa4096PssSha512");
+        put("Alg.Alias.KeyFactory.1.3.6.1.5.5.7.6.53", "MLDSA87-RSA4096-PSS-SHA512");
+        put("KeyFactory.MLDSA87-ECDSA-P521-SHA512",
+            PREFIX + "OpenSslCompositeMlDsaKeyFactory$Mldsa87EcdsaP521Sha512");
+        put("Alg.Alias.KeyFactory.1.3.6.1.5.5.7.6.54", "MLDSA87-ECDSA-P521-SHA512");
+
         // We don't support SLH-DSA, because it's not clear which algorithm to use.
         put("KeyFactory.SLH-DSA-SHA2-128S", PREFIX + "OpenSslSlhDsaKeyFactory");
+
+        put("KeyFactory.ML-KEM", PREFIX + "OpenSslMlKemKeyFactory$MlKem");
+        put("KeyFactory.ML-KEM-768", PREFIX + "OpenSslMlKemKeyFactory$MlKem768");
+        put("KeyFactory.ML-KEM-1024", PREFIX + "OpenSslMlKemKeyFactory$MlKem1024");
 
         put("KeyFactory.XWING", PREFIX + "OpenSslXwingKeyFactory");
 
@@ -406,15 +512,64 @@ public final class OpenSSLProvider extends Provider {
         put("Alg.Alias.Signature.Ed25519", "EdDSA");
 
         putSignatureImplClass("ML-DSA", "OpenSslSignatureMlDsa$MlDsa");
+        putSignatureImplClass("ML-DSA-44", "OpenSslSignatureMlDsa$MlDsa44");
+        put("Alg.Alias.Signature.2.16.840.1.101.3.4.3.17", "ML-DSA-44");
+        put("Alg.Alias.Signature.OID.2.16.840.1.101.3.4.3.17", "ML-DSA-44");
         putSignatureImplClass("ML-DSA-65", "OpenSslSignatureMlDsa$MlDsa65");
         put("Alg.Alias.Signature.2.16.840.1.101.3.4.3.18", "ML-DSA-65");
         put("Alg.Alias.Signature.OID.2.16.840.1.101.3.4.3.18", "ML-DSA-65");
         putSignatureImplClass("ML-DSA-87", "OpenSslSignatureMlDsa$MlDsa87");
         put("Alg.Alias.Signature.2.16.840.1.101.3.4.3.19", "ML-DSA-87");
         put("Alg.Alias.Signature.OID.2.16.840.1.101.3.4.3.19", "ML-DSA-87");
+        putSignatureImplClass("MLDSA44-RSA2048-PSS-SHA256",
+                              "OpenSslSignatureCompositeMlDsa$Mldsa44Rsa2048PssSha256");
+        put("Alg.Alias.Signature.1.3.6.1.5.5.7.6.37", "MLDSA44-RSA2048-PSS-SHA256");
+        putSignatureImplClass("MLDSA44-RSA2048-PKCS15-SHA256",
+                              "OpenSslSignatureCompositeMlDsa$Mldsa44Rsa2048Pkcs15Sha256");
+        put("Alg.Alias.Signature.1.3.6.1.5.5.7.6.38", "MLDSA44-RSA2048-PKCS15-SHA256");
+        putSignatureImplClass("MLDSA44-Ed25519-SHA512",
+                              "OpenSslSignatureCompositeMlDsa$Mldsa44Ed25519Sha512");
+        put("Alg.Alias.Signature.1.3.6.1.5.5.7.6.39", "MLDSA44-Ed25519-SHA512");
+        putSignatureImplClass("MLDSA44-ECDSA-P256-SHA256",
+                              "OpenSslSignatureCompositeMlDsa$Mldsa44EcdsaP256Sha256");
+        put("Alg.Alias.Signature.1.3.6.1.5.5.7.6.40", "MLDSA44-ECDSA-P256-SHA256");
+        putSignatureImplClass("MLDSA65-RSA3072-PSS-SHA512",
+                              "OpenSslSignatureCompositeMlDsa$Mldsa65Rsa3072PssSha512");
+        put("Alg.Alias.Signature.1.3.6.1.5.5.7.6.41", "MLDSA65-RSA3072-PSS-SHA512");
+        putSignatureImplClass("MLDSA65-RSA3072-PKCS15-SHA512",
+                              "OpenSslSignatureCompositeMlDsa$Mldsa65Rsa3072Pkcs15Sha512");
+        put("Alg.Alias.Signature.1.3.6.1.5.5.7.6.42", "MLDSA65-RSA3072-PKCS15-SHA512");
+        putSignatureImplClass("MLDSA65-RSA4096-PSS-SHA512",
+                              "OpenSslSignatureCompositeMlDsa$Mldsa65Rsa4096PssSha512");
+        put("Alg.Alias.Signature.1.3.6.1.5.5.7.6.43", "MLDSA65-RSA4096-PSS-SHA512");
+        putSignatureImplClass("MLDSA65-RSA4096-PKCS15-SHA512",
+                              "OpenSslSignatureCompositeMlDsa$Mldsa65Rsa4096Pkcs15Sha512");
+        put("Alg.Alias.Signature.1.3.6.1.5.5.7.6.44", "MLDSA65-RSA4096-PKCS15-SHA512");
+        putSignatureImplClass("MLDSA65-ECDSA-P256-SHA512",
+                              "OpenSslSignatureCompositeMlDsa$Mldsa65EcdsaP256Sha512");
+        put("Alg.Alias.Signature.1.3.6.1.5.5.7.6.45", "MLDSA65-ECDSA-P256-SHA512");
+        putSignatureImplClass("MLDSA65-ECDSA-P384-SHA512",
+                              "OpenSslSignatureCompositeMlDsa$Mldsa65EcdsaP384Sha512");
+        put("Alg.Alias.Signature.1.3.6.1.5.5.7.6.46", "MLDSA65-ECDSA-P384-SHA512");
+        putSignatureImplClass("MLDSA65-Ed25519-SHA512",
+                              "OpenSslSignatureCompositeMlDsa$Mldsa65Ed25519Sha512");
+        put("Alg.Alias.Signature.1.3.6.1.5.5.7.6.48", "MLDSA65-Ed25519-SHA512");
+        putSignatureImplClass("MLDSA87-ECDSA-P384-SHA512",
+                              "OpenSslSignatureCompositeMlDsa$Mldsa87EcdsaP384Sha512");
+        put("Alg.Alias.Signature.1.3.6.1.5.5.7.6.49", "MLDSA87-ECDSA-P384-SHA512");
+        putSignatureImplClass("MLDSA87-RSA3072-PSS-SHA512",
+                              "OpenSslSignatureCompositeMlDsa$Mldsa87Rsa3072PssSha512");
+        put("Alg.Alias.Signature.1.3.6.1.5.5.7.6.52", "MLDSA87-RSA3072-PSS-SHA512");
+        putSignatureImplClass("MLDSA87-RSA4096-PSS-SHA512",
+                              "OpenSslSignatureCompositeMlDsa$Mldsa87Rsa4096PssSha512");
+        put("Alg.Alias.Signature.1.3.6.1.5.5.7.6.53", "MLDSA87-RSA4096-PSS-SHA512");
+        putSignatureImplClass("MLDSA87-ECDSA-P521-SHA512",
+                              "OpenSslSignatureCompositeMlDsa$Mldsa87EcdsaP521Sha512");
+        put("Alg.Alias.Signature.1.3.6.1.5.5.7.6.54", "MLDSA87-ECDSA-P521-SHA512");
 
         // We don't support SLH-DSA, because it's not clear which algorithm to use.
         putSignatureImplClass("SLH-DSA-SHA2-128S", "OpenSslSignatureSlhDsa");
+        putSignatureImplClass("SLH-DSA-SHA2-128S-WITH-SHA384", "OpenSslSignatureHashSlhDsa$Sha384");
 
         /* === SecureRandom === */
         /*
@@ -424,6 +579,7 @@ public final class OpenSSLProvider extends Provider {
          */
         put("SecureRandom.SHA1PRNG", PREFIX + "OpenSSLRandom");
         put("SecureRandom.SHA1PRNG ImplementedIn", "Software");
+        put("SecureRandom.SHA1PRNG ThreadSafe", "true");
 
         /* === Cipher === */
         putRSACipherImplClass("RSA/ECB/NoPadding", "OpenSSLCipherRSA$Raw");
@@ -592,8 +748,9 @@ public final class OpenSSLProvider extends Provider {
         put("Alg.Alias.CertificateFactory.X.509", "X509");
 
         /* === HPKE === */
-        String baseClass = classExists("android.crypto.hpke.HpkeSpi") ? PREFIX + "AndroidHpkeSpi"
-                                                                      : PREFIX + "HpkeImpl";
+        String baseClass = classExists("android.crypto.hpke.HpkeSpi")
+                ? PREFIX + "AndroidHpkeSpi"
+                : PREFIX + "HpkeImpl";
 
         put("ConscryptHpke.DHKEM_X25519_HKDF_SHA256/HKDF_SHA256/AES_128_GCM",
             baseClass + "$X25519_AES_128");
@@ -607,6 +764,20 @@ public final class OpenSSLProvider extends Provider {
             baseClass + "$X25519_CHACHA20");
         put("Alg.Alias.ConscryptHpke.DHKEM_X25519_HKDF_SHA256_HKDF_SHA256_GhpkeCHACHA20POLY1305",
             "DHKEM_X25519_HKDF_SHA256/HKDF_SHA256/CHACHA20POLY1305");
+
+        put("ConscryptHpke.MLKEM_768/HKDF_SHA256/AES_128_GCM",
+            baseClass + "$MlKem768HkdfSha256Aes128Gcm");
+        put("ConscryptHpke.MLKEM_768/HKDF_SHA256/AES_256_GCM",
+            baseClass + "$MlKem768HkdfSha256Aes256Gcm");
+        put("ConscryptHpke.MLKEM_768/HKDF_SHA256/CHACHA20POLY1305",
+            baseClass + "$MlKem768HkdfSha256ChaCha20Poly1305");
+        put("ConscryptHpke.MLKEM_1024/HKDF_SHA256/AES_128_GCM",
+            baseClass + "$MlKem1024HkdfSha256Aes128Gcm");
+        put("ConscryptHpke.MLKEM_1024/HKDF_SHA256/AES_256_GCM",
+            baseClass + "$MlKem1024HkdfSha256Aes256Gcm");
+        put("ConscryptHpke.MLKEM_1024/HKDF_SHA256/CHACHA20POLY1305",
+            baseClass + "$MlKem1024HkdfSha256ChaCha20Poly1305");
+
         put("ConscryptHpke.XWING/HKDF_SHA256/AES_128_GCM", baseClass + "$XwingHkdfSha256Aes128Gcm");
         put("ConscryptHpke.XWING/HKDF_SHA256/AES_256_GCM", baseClass + "$XwingHkdfSha256Aes256Gcm");
         put("ConscryptHpke.XWING/HKDF_SHA256/CHACHA20POLY1305",

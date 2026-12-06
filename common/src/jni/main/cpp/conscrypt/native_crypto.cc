@@ -34,6 +34,7 @@
 #include <openssl/aead.h>
 #include <openssl/asn1.h>
 #include <openssl/bn.h>
+#include <openssl/bytestring.h>
 #include <openssl/chacha.h>
 #include <openssl/cmac.h>
 #include <openssl/crypto.h>
@@ -44,6 +45,7 @@
 #include <openssl/hmac.h>
 #include <openssl/hpke.h>
 #include <openssl/mldsa.h>
+#include <openssl/mlkem.h>
 #include <openssl/pkcs7.h>
 #include <openssl/pkcs8.h>
 #include <openssl/rand.h>
@@ -54,11 +56,10 @@
 #include <openssl/xwing.h>
 
 #include <limits>
+#include <string>
 #include <optional>
 #include <type_traits>
 #include <vector>
-
-#include "jni.h"
 
 using conscrypt::AppData;
 using conscrypt::BioInputStream;
@@ -69,8 +70,8 @@ using conscrypt::NativeCrypto;
 using conscrypt::SslError;
 
 /**
- * Helper function that grabs the casts an ssl pointer and then checks for nullness.
- * If this function returns nullptr and <code>throwIfNull</code> is
+ * Helper function that grabs the casts an ssl pointer and then checks for
+ * nullness. If this function returns nullptr and <code>throwIfNull</code> is
  * passed as <code>true</code>, then this function will call
  * <code>throwSSLExceptionStr</code> before returning, so in this case of
  * nullptr, a caller of this function should simply return and allow JNI
@@ -250,7 +251,8 @@ static jbyteArray bignumToArray(JNIEnv* env, const BIGNUM* source, const char* s
         return nullptr;
     }
 
-    // Set the sign and convert to two's complement if necessary for the Java code.
+    // Set the sign and convert to two's complement if necessary for the Java
+    // code.
     if (BN_is_negative(source)) {
         bool carry = true;
         for (ssize_t i = static_cast<ssize_t>(numBytes - 1); i >= 0; i--) {
@@ -428,10 +430,7 @@ static jobjectArray CryptoBuffersToObjectArray(JNIEnv* env,
  * Converts ASN.1 BIT STRING to a jbooleanArray.
  */
 jbooleanArray ASN1BitStringToBooleanArray(JNIEnv* env, const ASN1_BIT_STRING* bitStr) {
-    int size = ASN1_STRING_length(bitStr) * 8;
-    if (bitStr->flags & ASN1_STRING_FLAG_BITS_LEFT) {
-        size -= bitStr->flags & 0x07;
-    }
+    int size = ASN1_STRING_length(bitStr) * 8 - ASN1_BIT_STRING_unused_bits(bitStr);
 
     ScopedLocalRef<jbooleanArray> bitsRef(env, env->NewBooleanArray(size));
     if (bitsRef.get() == nullptr) {
@@ -826,15 +825,497 @@ void init_engine_globals() {
 #define THROW_SOCKETTIMEOUTEXCEPTION (-3)
 #define THROWN_EXCEPTION (-4)
 
+static jbyteArray NativeCrypto_wrap_EC_private_key_pkcs8(JNIEnv* env, jclass,
+                                                         jbyteArray rawKeyBytes) {
+    CHECK_ERROR_QUEUE_ON_RETURN;
+    JNI_TRACE("NativeCrypto_wrap_EC_private_key_pkcs8");
+    if (rawKeyBytes == nullptr) {
+        conscrypt::jniutil::throwNullPointerException(env, "rawKeyBytes == null");
+        return nullptr;
+    }
+
+    ScopedByteArrayRO bytes(env, rawKeyBytes);
+    if (bytes.get() == nullptr) {
+        return nullptr;
+    }
+
+    CBS cbs;
+    CBS_init(&cbs, reinterpret_cast<const uint8_t*>(bytes.get()), bytes.size());
+    bssl::UniquePtr<EC_KEY> ec_key(EC_KEY_parse_private_key(&cbs, nullptr));
+    if (!ec_key || CBS_len(&cbs) != 0) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(
+                env, "Error parsing EC private key", conscrypt::jniutil::throwParsingException);
+        return nullptr;
+    }
+
+    bssl::UniquePtr<EVP_PKEY> pkey(EVP_PKEY_new());
+    if (!pkey) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "EVP_PKEY_new failed");
+        return nullptr;
+    }
+
+    if (!EVP_PKEY_assign_EC_KEY(pkey.get(), ec_key.get())) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "EVP_PKEY_assign_EC_KEY");
+        return nullptr;
+    }
+    ec_key.release();  // pkey now owns the ec_key
+
+    bssl::ScopedCBB cbb;
+    if (!CBB_init(cbb.get(), 0)) {
+        conscrypt::jniutil::throwOutOfMemory(env, "CBB_init failed");
+        return nullptr;
+    }
+    if (!EVP_marshal_private_key(cbb.get(), pkey.get())) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "EVP_marshal_private_key");
+        return nullptr;
+    }
+
+    uint8_t* out_data;
+    size_t out_len;
+    if (!CBB_finish(cbb.get(), &out_data, &out_len)) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "CBB_finish");
+        return nullptr;
+    }
+    bssl::UniquePtr<uint8_t> free_data(out_data);
+
+    jbyteArray result = env->NewByteArray(out_len);
+    if (result != nullptr) {
+        env->SetByteArrayRegion(result, 0, out_len, reinterpret_cast<jbyte*>(out_data));
+    }
+    return result;
+}
+
+static jbyteArray NativeCrypto_wrap_RSA_private_key_pkcs8(JNIEnv* env, jclass,
+                                                          jbyteArray rawKeyBytes) {
+    CHECK_ERROR_QUEUE_ON_RETURN;
+    JNI_TRACE("NativeCrypto_wrap_RSA_private_key_pkcs8");
+    if (rawKeyBytes == nullptr) {
+        conscrypt::jniutil::throwNullPointerException(env, "rawKeyBytes == null");
+        return nullptr;
+    }
+
+    ScopedByteArrayRO bytes(env, rawKeyBytes);
+    if (bytes.get() == nullptr) {
+        return nullptr;
+    }
+
+    CBS cbs;
+    CBS_init(&cbs, reinterpret_cast<const uint8_t*>(bytes.get()), bytes.size());
+    bssl::UniquePtr<RSA> rsa(RSA_parse_private_key(&cbs));
+    if (!rsa || CBS_len(&cbs) != 0) {
+        conscrypt::jniutil::throwParsingException(env, "Error parsing RSA private key");
+        ERR_clear_error();
+        return nullptr;
+    }
+
+    bssl::UniquePtr<EVP_PKEY> pkey(EVP_PKEY_new());
+    if (!pkey) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "EVP_PKEY_new failed");
+        return nullptr;
+    }
+
+    if (!EVP_PKEY_assign_RSA(pkey.get(), rsa.get())) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "EVP_PKEY_assign_RSA");
+        return nullptr;
+    }
+    rsa.release();  // pkey now owns the rsa
+
+    bssl::ScopedCBB cbb;
+    if (!CBB_init(cbb.get(), 0)) {
+        conscrypt::jniutil::throwOutOfMemory(env, "CBB_init failed");
+        return nullptr;
+    }
+    if (!EVP_marshal_private_key(cbb.get(), pkey.get())) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "EVP_marshal_private_key");
+        return nullptr;
+    }
+
+    uint8_t* out_data;
+    size_t out_len;
+    if (!CBB_finish(cbb.get(), &out_data, &out_len)) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "CBB_finish");
+        return nullptr;
+    }
+    bssl::UniquePtr<uint8_t> free_data(out_data);
+
+    jbyteArray result = env->NewByteArray(out_len);
+    if (result == nullptr) {
+        return nullptr;
+    }
+    env->SetByteArrayRegion(result, 0, out_len, reinterpret_cast<const jbyte*>(out_data));
+    return result;
+}
+
+static jbyteArray NativeCrypto_wrap_RSA_public_key_x509(JNIEnv* env, jclass,
+                                                        jbyteArray rawKeyBytes) {
+    CHECK_ERROR_QUEUE_ON_RETURN;
+    JNI_TRACE("NativeCrypto_wrap_RSA_public_key_x509");
+    if (rawKeyBytes == nullptr) {
+        conscrypt::jniutil::throwNullPointerException(env, "rawKeyBytes == null");
+        return nullptr;
+    }
+
+    ScopedByteArrayRO bytes(env, rawKeyBytes);
+    if (bytes.get() == nullptr) {
+        return nullptr;
+    }
+
+    CBS cbs;
+    CBS_init(&cbs, reinterpret_cast<const uint8_t*>(bytes.get()), bytes.size());
+    bssl::UniquePtr<RSA> rsa(RSA_parse_public_key(&cbs));
+    if (!rsa || CBS_len(&cbs) != 0) {
+        conscrypt::jniutil::throwParsingException(env, "Error parsing RSA public key");
+        ERR_clear_error();
+        return nullptr;
+    }
+
+    bssl::UniquePtr<EVP_PKEY> pkey(EVP_PKEY_new());
+    if (!pkey) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "EVP_PKEY_new failed");
+        return nullptr;
+    }
+
+    if (!EVP_PKEY_assign_RSA(pkey.get(), rsa.get())) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "EVP_PKEY_assign_RSA");
+        return nullptr;
+    }
+    rsa.release();  // pkey now owns the rsa
+
+    bssl::ScopedCBB cbb;
+    if (!CBB_init(cbb.get(), 0)) {
+        conscrypt::jniutil::throwOutOfMemory(env, "CBB_init failed");
+        return nullptr;
+    }
+    if (!EVP_marshal_public_key(cbb.get(), pkey.get())) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "EVP_marshal_public_key");
+        return nullptr;
+    }
+
+    uint8_t* out_data;
+    size_t out_len;
+    if (!CBB_finish(cbb.get(), &out_data, &out_len)) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "CBB_finish");
+        return nullptr;
+    }
+    bssl::UniquePtr<uint8_t> free_data(out_data);
+
+    jbyteArray result = env->NewByteArray(out_len);
+    if (result == nullptr) {
+        return nullptr;
+    }
+    env->SetByteArrayRegion(result, 0, out_len, reinterpret_cast<const jbyte*>(out_data));
+    return result;
+}
+
+static jbyteArray NativeCrypto_wrap_EC_public_key_x509(JNIEnv* env, jclass, jbyteArray rawKeyBytes,
+                                                       jstring curveNameJava) {
+    CHECK_ERROR_QUEUE_ON_RETURN;
+    JNI_TRACE("NativeCrypto_wrap_EC_public_key_x509");
+    if (rawKeyBytes == nullptr) {
+        conscrypt::jniutil::throwNullPointerException(env, "rawKeyBytes == null");
+        return nullptr;
+    }
+    if (curveNameJava == nullptr) {
+        conscrypt::jniutil::throwNullPointerException(env, "curveName == null");
+        return nullptr;
+    }
+
+    ScopedUtfChars curveName(env, curveNameJava);
+    if (curveName.c_str() == nullptr) {
+        return nullptr;
+    }
+
+    int nid = OBJ_sn2nid(curveName.c_str());
+    if (nid == NID_undef) {
+        conscrypt::jniutil::throwParsingException(
+                env, "Error parsing EC public key: unknown curve name");
+        return nullptr;
+    }
+
+    ScopedByteArrayRO bytes(env, rawKeyBytes);
+    if (bytes.get() == nullptr) {
+        return nullptr;
+    }
+
+    bssl::UniquePtr<EC_KEY> ec(EC_KEY_new_by_curve_name(nid));
+    if (!ec) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env,
+                                                             "EC_KEY_new_by_curve_name failed");
+        return nullptr;
+    }
+
+    const uint8_t* ptr = reinterpret_cast<const uint8_t*>(bytes.get());
+    EC_KEY* raw_ec = ec.get();
+    if (!o2i_ECPublicKey(&raw_ec, &ptr, bytes.size())) {
+        conscrypt::jniutil::throwParsingException(env, "Error parsing EC public key");
+        ERR_clear_error();
+        return nullptr;
+    }
+
+    bssl::UniquePtr<EVP_PKEY> pkey(EVP_PKEY_new());
+    if (!pkey) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "EVP_PKEY_new failed");
+        return nullptr;
+    }
+
+    if (!EVP_PKEY_assign_EC_KEY(pkey.get(), ec.get())) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "EVP_PKEY_assign_EC_KEY");
+        return nullptr;
+    }
+    ec.release();  // pkey now owns the ec_key
+
+    bssl::ScopedCBB cbb;
+    if (!CBB_init(cbb.get(), 0)) {
+        conscrypt::jniutil::throwOutOfMemory(env, "CBB_init failed");
+        return nullptr;
+    }
+    if (!EVP_marshal_public_key(cbb.get(), pkey.get())) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "EVP_marshal_public_key");
+        return nullptr;
+    }
+
+    uint8_t* out_data;
+    size_t out_len;
+    if (!CBB_finish(cbb.get(), &out_data, &out_len)) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "CBB_finish");
+        return nullptr;
+    }
+    bssl::UniquePtr<uint8_t> free_data(out_data);
+
+    jbyteArray result = env->NewByteArray(out_len);
+    if (result == nullptr) {
+        return nullptr;
+    }
+    env->SetByteArrayRegion(result, 0, out_len, reinterpret_cast<const jbyte*>(out_data));
+    return result;
+}
+
+static jbyteArray NativeCrypto_unwrap_RSA_private_key_pkcs8(JNIEnv* env, jclass,
+                                                            jbyteArray rawKeyBytes) {
+    CHECK_ERROR_QUEUE_ON_RETURN;
+    JNI_TRACE("NativeCrypto_unwrap_RSA_private_key_pkcs8");
+    if (rawKeyBytes == nullptr) {
+        conscrypt::jniutil::throwNullPointerException(env, "rawKeyBytes == null");
+        return nullptr;
+    }
+
+    ScopedByteArrayRO bytes(env, rawKeyBytes);
+    if (bytes.get() == nullptr) {
+        return nullptr;
+    }
+
+    CBS cbs;
+    CBS_init(&cbs, reinterpret_cast<const uint8_t*>(bytes.get()), bytes.size());
+    bssl::UniquePtr<EVP_PKEY> pkey(EVP_parse_private_key(&cbs));
+    if (!pkey || CBS_len(&cbs) != 0) {
+        conscrypt::jniutil::throwParsingException(env, "Error parsing PKCS#8 private key");
+        ERR_clear_error();
+        return nullptr;
+    }
+
+    RSA* rsa = EVP_PKEY_get0_RSA(pkey.get());
+    if (rsa == nullptr) {
+        conscrypt::jniutil::throwParsingException(env, "Key is not an RSA key");
+        ERR_clear_error();
+        return nullptr;
+    }
+
+    bssl::ScopedCBB cbb;
+    if (!CBB_init(cbb.get(), 0)) {
+        conscrypt::jniutil::throwOutOfMemory(env, "CBB_init failed");
+        return nullptr;
+    }
+    if (!RSA_marshal_private_key(cbb.get(), rsa)) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "RSA_marshal_private_key");
+        return nullptr;
+    }
+
+    uint8_t* out_data;
+    size_t out_len;
+    if (!CBB_finish(cbb.get(), &out_data, &out_len)) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "CBB_finish");
+        return nullptr;
+    }
+    bssl::UniquePtr<uint8_t> free_data(out_data);
+
+    jbyteArray result = env->NewByteArray(out_len);
+    if (result == nullptr) {
+        return nullptr;
+    }
+    env->SetByteArrayRegion(result, 0, out_len, reinterpret_cast<const jbyte*>(out_data));
+    return result;
+}
+
+static jbyteArray NativeCrypto_unwrap_RSA_public_key_x509(JNIEnv* env, jclass,
+                                                          jbyteArray rawKeyBytes) {
+    CHECK_ERROR_QUEUE_ON_RETURN;
+    JNI_TRACE("NativeCrypto_unwrap_RSA_public_key_x509");
+    if (rawKeyBytes == nullptr) {
+        conscrypt::jniutil::throwNullPointerException(env, "rawKeyBytes == null");
+        return nullptr;
+    }
+
+    ScopedByteArrayRO bytes(env, rawKeyBytes);
+    if (bytes.get() == nullptr) {
+        return nullptr;
+    }
+
+    CBS cbs;
+    CBS_init(&cbs, reinterpret_cast<const uint8_t*>(bytes.get()), bytes.size());
+    bssl::UniquePtr<EVP_PKEY> pkey(EVP_parse_public_key(&cbs));
+    if (!pkey || CBS_len(&cbs) != 0) {
+        conscrypt::jniutil::throwParsingException(env, "Error parsing X.509 SPKI public key");
+        ERR_clear_error();
+        return nullptr;
+    }
+
+    RSA* rsa = EVP_PKEY_get0_RSA(pkey.get());
+    if (rsa == nullptr) {
+        conscrypt::jniutil::throwParsingException(env, "Key is not an RSA key");
+        ERR_clear_error();
+        return nullptr;
+    }
+
+    bssl::ScopedCBB cbb;
+    if (!CBB_init(cbb.get(), 0)) {
+        conscrypt::jniutil::throwOutOfMemory(env, "CBB_init failed");
+        return nullptr;
+    }
+    if (!RSA_marshal_public_key(cbb.get(), rsa)) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "RSA_marshal_public_key");
+        return nullptr;
+    }
+
+    uint8_t* out_data;
+    size_t out_len;
+    if (!CBB_finish(cbb.get(), &out_data, &out_len)) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "CBB_finish");
+        return nullptr;
+    }
+    bssl::UniquePtr<uint8_t> free_data(out_data);
+
+    jbyteArray result = env->NewByteArray(out_len);
+    if (result == nullptr) {
+        return nullptr;
+    }
+    env->SetByteArrayRegion(result, 0, out_len, reinterpret_cast<const jbyte*>(out_data));
+    return result;
+}
+
+static jbyteArray NativeCrypto_unwrap_EC_private_key_pkcs8(JNIEnv* env, jclass,
+                                                           jbyteArray rawKeyBytes) {
+    CHECK_ERROR_QUEUE_ON_RETURN;
+    JNI_TRACE("NativeCrypto_unwrap_EC_private_key_pkcs8");
+    if (rawKeyBytes == nullptr) {
+        conscrypt::jniutil::throwNullPointerException(env, "rawKeyBytes == null");
+        return nullptr;
+    }
+
+    ScopedByteArrayRO bytes(env, rawKeyBytes);
+    if (bytes.get() == nullptr) {
+        return nullptr;
+    }
+
+    CBS cbs;
+    CBS_init(&cbs, reinterpret_cast<const uint8_t*>(bytes.get()), bytes.size());
+    bssl::UniquePtr<EVP_PKEY> pkey(EVP_parse_private_key(&cbs));
+    if (!pkey || CBS_len(&cbs) != 0) {
+        conscrypt::jniutil::throwParsingException(env, "Error parsing PKCS#8 private key");
+        ERR_clear_error();
+        return nullptr;
+    }
+
+    EC_KEY* ec = EVP_PKEY_get0_EC_KEY(pkey.get());
+    if (ec == nullptr) {
+        conscrypt::jniutil::throwParsingException(env, "Key is not an EC key");
+        ERR_clear_error();
+        return nullptr;
+    }
+
+    bssl::ScopedCBB cbb;
+    if (!CBB_init(cbb.get(), 0)) {
+        conscrypt::jniutil::throwOutOfMemory(env, "CBB_init failed");
+        return nullptr;
+    }
+    if (!EC_KEY_marshal_private_key(cbb.get(), ec, EC_PKEY_NO_PUBKEY)) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "EC_KEY_marshal_private_key");
+        return nullptr;
+    }
+
+    uint8_t* out_data;
+    size_t out_len;
+    if (!CBB_finish(cbb.get(), &out_data, &out_len)) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "CBB_finish");
+        return nullptr;
+    }
+    bssl::UniquePtr<uint8_t> free_data(out_data);
+
+    jbyteArray result = env->NewByteArray(out_len);
+    if (result == nullptr) {
+        return nullptr;
+    }
+    env->SetByteArrayRegion(result, 0, out_len, reinterpret_cast<const jbyte*>(out_data));
+    return result;
+}
+
+static jbyteArray NativeCrypto_unwrap_EC_public_key_x509(JNIEnv* env, jclass,
+                                                         jbyteArray rawKeyBytes) {
+    CHECK_ERROR_QUEUE_ON_RETURN;
+    JNI_TRACE("NativeCrypto_unwrap_EC_public_key_x509");
+    if (rawKeyBytes == nullptr) {
+        conscrypt::jniutil::throwNullPointerException(env, "rawKeyBytes == null");
+        return nullptr;
+    }
+
+    ScopedByteArrayRO bytes(env, rawKeyBytes);
+    if (bytes.get() == nullptr) {
+        return nullptr;
+    }
+
+    CBS cbs;
+    CBS_init(&cbs, reinterpret_cast<const uint8_t*>(bytes.get()), bytes.size());
+    bssl::UniquePtr<EVP_PKEY> pkey(EVP_parse_public_key(&cbs));
+    if (!pkey || CBS_len(&cbs) != 0) {
+        conscrypt::jniutil::throwParsingException(env, "Error parsing X.509 SPKI public key");
+        ERR_clear_error();
+        return nullptr;
+    }
+
+    EC_KEY* ec = EVP_PKEY_get0_EC_KEY(pkey.get());
+    if (ec == nullptr) {
+        conscrypt::jniutil::throwParsingException(env, "Key is not an EC key");
+        ERR_clear_error();
+        return nullptr;
+    }
+
+    uint8_t* out_data = nullptr;
+    int out_len = i2o_ECPublicKey(ec, &out_data);
+    if (out_len <= 0) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "i2o_ECPublicKey");
+        return nullptr;
+    }
+    bssl::UniquePtr<uint8_t> free_data(out_data);
+
+    jbyteArray result = env->NewByteArray(out_len);
+    if (result == nullptr) {
+        return nullptr;
+    }
+    env->SetByteArrayRegion(result, 0, out_len, reinterpret_cast<const jbyte*>(out_data));
+    return result;
+}
+
 /**
- * private static native int EVP_PKEY_new_RSA(byte[] n, byte[] e, byte[] d, byte[] p, byte[] q);
+ * private static native int EVP_PKEY_new_RSA(byte[] n, byte[] e, byte[] d,
+ * byte[] p, byte[] q);
  */
 static jlong NativeCrypto_EVP_PKEY_new_RSA(JNIEnv* env, jclass, jbyteArray n, jbyteArray e,
                                            jbyteArray d, jbyteArray p, jbyteArray q,
                                            jbyteArray dmp1, jbyteArray dmq1, jbyteArray iqmp) {
     CHECK_ERROR_QUEUE_ON_RETURN;
-    JNI_TRACE("EVP_PKEY_new_RSA(n=%p, e=%p, d=%p, p=%p, q=%p, dmp1=%p, dmq1=%p, iqmp=%p)", n, e, d,
-              p, q, dmp1, dmq1, iqmp);
+    JNI_TRACE(
+            "EVP_PKEY_new_RSA(n=%p, e=%p, d=%p, p=%p, q=%p, dmp1=%p, dmq1=%p, "
+            "iqmp=%p)",
+            n, e, d, p, q, dmp1, dmq1, iqmp);
 
     if (e == nullptr && d == nullptr) {
         conscrypt::jniutil::throwException(env, "java/lang/IllegalArgumentException",
@@ -843,7 +1324,6 @@ static jlong NativeCrypto_EVP_PKEY_new_RSA(JNIEnv* env, jclass, jbyteArray n, jb
         return 0;
     }
 
-#if BORINGSSL_API_VERSION >= 20
     bssl::UniquePtr<BIGNUM> nBN, eBN, dBN, pBN, qBN, dmp1BN, dmq1BN, iqmpBN;
     nBN = arrayToBignum(env, n);
     if (!nBN) {
@@ -894,10 +1374,11 @@ static jlong NativeCrypto_EVP_PKEY_new_RSA(JNIEnv* env, jclass, jbyteArray n, jb
 
     // Determine what kind of key this is.
     //
-    // TODO(davidben): The caller already knows what kind of key they expect. Ideally we would have
-    // separate APIs for the caller. However, we currently tolerate, say, an RSAPrivateCrtKeySpec
-    // where most fields are null and silently make a public key out of it. This is probably a
-    // mistake, but would need to be a breaking change.
+    // TODO(davidben): The caller already knows what kind of key they expect.
+    // Ideally we would have separate APIs for the caller. However, we currently
+    // tolerate, say, an RSAPrivateCrtKeySpec where most fields are null and
+    // silently make a public key out of it. This is probably a mistake, but would
+    // need to be a breaking change.
     bssl::UniquePtr<RSA> rsa;
     if (!dBN) {
         rsa.reset(RSA_new_public_key(nBN.get(), eBN.get()));
@@ -910,77 +1391,14 @@ static jlong NativeCrypto_EVP_PKEY_new_RSA(JNIEnv* env, jclass, jbyteArray n, jb
                                       dmp1BN.get(), dmq1BN.get(), iqmpBN.get()));
     }
     if (rsa == nullptr) {
-        conscrypt::jniutil::throwRuntimeException(env, "Creating RSA key failed");
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "EVP_PKEY_new_RSA");
         return 0;
     }
-#else
-    bssl::UniquePtr<RSA> rsa(RSA_new());
-    if (rsa.get() == nullptr) {
-        conscrypt::jniutil::throwRuntimeException(env, "RSA_new failed");
-        return 0;
-    }
-
-    if (!arrayToBignum(env, n, &rsa->n)) {
-        return 0;
-    }
-
-    if (e != nullptr && !arrayToBignum(env, e, &rsa->e)) {
-        return 0;
-    }
-
-    if (d != nullptr && !arrayToBignum(env, d, &rsa->d)) {
-        return 0;
-    }
-
-    if (p != nullptr && !arrayToBignum(env, p, &rsa->p)) {
-        return 0;
-    }
-
-    if (q != nullptr && !arrayToBignum(env, q, &rsa->q)) {
-        return 0;
-    }
-
-    if (dmp1 != nullptr && !arrayToBignum(env, dmp1, &rsa->dmp1)) {
-        return 0;
-    }
-
-    if (dmq1 != nullptr && !arrayToBignum(env, dmq1, &rsa->dmq1)) {
-        return 0;
-    }
-
-    if (iqmp != nullptr && !arrayToBignum(env, iqmp, &rsa->iqmp)) {
-        return 0;
-    }
-
-    if (conscrypt::trace::kWithJniTrace) {
-        if (p != nullptr && q != nullptr) {
-            int check = RSA_check_key(rsa.get());
-            JNI_TRACE("EVP_PKEY_new_RSA(...) RSA_check_key returns %d", check);
-        }
-    }
-
-    if (rsa->n == nullptr || (rsa->e == nullptr && rsa->d == nullptr)) {
-        conscrypt::jniutil::throwRuntimeException(env, "Unable to convert BigInteger to BIGNUM");
-        return 0;
-    }
-
-    /*
-     * If the private exponent is available, there is the potential to do signing
-     * operations. However, we can only do blinding if the public exponent is also
-     * available. Disable blinding if the public exponent isn't available.
-     *
-     * TODO[kroot]: We should try to recover the public exponent by trying
-     *              some common ones such 3, 17, or 65537.
-     */
-    if (rsa->d != nullptr && rsa->e == nullptr) {
-        JNI_TRACE("EVP_PKEY_new_RSA(...) disabling RSA blinding => %p", rsa.get());
-        rsa->flags |= RSA_FLAG_NO_BLINDING;
-    }
-#endif
 
     bssl::UniquePtr<EVP_PKEY> pkey(EVP_PKEY_new());
     if (pkey.get() == nullptr) {
         conscrypt::jniutil::throwRuntimeException(env, "EVP_PKEY_new failed");
+        ERR_clear_error();
         return 0;
     }
     if (EVP_PKEY_assign_RSA(pkey.get(), rsa.get()) != 1) {
@@ -989,8 +1407,10 @@ static jlong NativeCrypto_EVP_PKEY_new_RSA(JNIEnv* env, jclass, jbyteArray n, jb
         return 0;
     }
     OWNERSHIP_TRANSFERRED(rsa);
-    JNI_TRACE("EVP_PKEY_new_RSA(n=%p, e=%p, d=%p, p=%p, q=%p dmp1=%p, dmq1=%p, iqmp=%p) => %p", n,
-              e, d, p, q, dmp1, dmq1, iqmp, pkey.get());
+    JNI_TRACE(
+            "EVP_PKEY_new_RSA(n=%p, e=%p, d=%p, p=%p, q=%p dmp1=%p, dmq1=%p, "
+            "iqmp=%p) => %p",
+            n, e, d, p, q, dmp1, dmq1, iqmp, pkey.get());
     return reinterpret_cast<uintptr_t>(pkey.release());
 }
 
@@ -1210,9 +1630,9 @@ static jlong NativeCrypto_EVP_parse_private_key(JNIEnv* env, jclass, jbyteArray 
     CBS cbs;
     CBS_init(&cbs, reinterpret_cast<const uint8_t*>(bytes.get()), bytes.size());
     bssl::UniquePtr<EVP_PKEY> pkey(EVP_parse_private_key(&cbs));
-    // We intentionally do not check that cbs is exhausted, as JCA providers typically
-    // allow parsing keys from buffers that are larger than the contained key structure
-    // so we do the same for compatibility.
+    // We intentionally do not check that cbs is exhausted, as JCA providers
+    // typically allow parsing keys from buffers that are larger than the
+    // contained key structure so we do the same for compatibility.
     if (!pkey) {
         conscrypt::jniutil::throwParsingException(env, "Error parsing private key");
         ERR_clear_error();
@@ -1230,6 +1650,8 @@ static const EVP_PKEY_ALG* GetAlg(int pkeyType) {
             return EVP_pkey_ed25519();
         case EVP_PKEY_X25519:
             return EVP_pkey_x25519();
+        case EVP_PKEY_ML_DSA_44:
+            return EVP_pkey_ml_dsa_44();
         case EVP_PKEY_ML_DSA_65:
             return EVP_pkey_ml_dsa_65();
         case EVP_PKEY_ML_DSA_87:
@@ -1516,7 +1938,9 @@ static jlong NativeCrypto_EVP_PKEY_from_private_seed(JNIEnv* env, jclass, jint p
     }
 
     const EVP_PKEY_ALG* alg;
-    if (pkeyType == EVP_PKEY_ML_DSA_65) {
+    if (pkeyType == EVP_PKEY_ML_DSA_44) {
+        alg = EVP_pkey_ml_dsa_44();
+    } else if (pkeyType == EVP_PKEY_ML_DSA_65) {
         alg = EVP_pkey_ml_dsa_65();
     } else if (pkeyType == EVP_PKEY_ML_DSA_87) {
         alg = EVP_pkey_ml_dsa_87();
@@ -1659,9 +2083,9 @@ static jlong NativeCrypto_EVP_parse_public_key(JNIEnv* env, jclass, jbyteArray k
     CBS cbs;
     CBS_init(&cbs, reinterpret_cast<const uint8_t*>(bytes.get()), bytes.size());
     bssl::UniquePtr<EVP_PKEY> pkey(EVP_parse_public_key(&cbs));
-    // We intentionally do not check that cbs is exhausted, as JCA providers typically
-    // allow parsing keys from buffers that are larger than the contained key structure
-    // so we do the same for compatibility.
+    // We intentionally do not check that cbs is exhausted, as JCA providers
+    // typically allow parsing keys from buffers that are larger than the
+    // contained key structure so we do the same for compatibility.
     if (!pkey) {
         conscrypt::jniutil::throwParsingException(env, "Error parsing public key");
         ERR_clear_error();
@@ -1680,7 +2104,6 @@ static jlong NativeCrypto_getRSAPrivateKeyWrapper(JNIEnv* env, jclass, jobject j
 
     ensure_engine_globals();
 
-#if BORINGSSL_API_VERSION >= 20
     // The PSS padding code needs access to the actual n, so set it even though we
     // don't set any other parts of the key
     bssl::UniquePtr<BIGNUM> n = arrayToBignum(env, modulusBytes);
@@ -1688,25 +2111,13 @@ static jlong NativeCrypto_getRSAPrivateKeyWrapper(JNIEnv* env, jclass, jobject j
         return 0;
     }
 
-    // TODO(crbug.com/boringssl/602): RSA_METHOD is not the ideal abstraction to use here.
+    // TODO(crbug.com/boringssl/602): RSA_METHOD is not the ideal abstraction to
+    // use here.
     bssl::UniquePtr<RSA> rsa(RSA_new_method_no_e(g_engine, n.get()));
     if (rsa == nullptr) {
         conscrypt::jniutil::throwOutOfMemory(env, "Unable to allocate RSA key");
         return 0;
     }
-#else
-    bssl::UniquePtr<RSA> rsa(RSA_new_method(g_engine));
-    if (rsa == nullptr) {
-        conscrypt::jniutil::throwOutOfMemory(env, "Unable to allocate RSA key");
-        return 0;
-    }
-
-    // The PSS padding code needs access to the actual n, so set it even though we
-    // don't set any other parts of the key
-    if (!arrayToBignum(env, modulusBytes, &rsa->n)) {
-        return 0;
-    }
-#endif
 
     auto ex_data = new KeyExData;
     ex_data->private_key = env->NewGlobalRef(javaKey);
@@ -1784,7 +2195,8 @@ static jlong NativeCrypto_getECPrivateKeyWrapper(JNIEnv* env, jclass, jobject ja
 }
 
 /*
- * public static native int RSA_generate_key(int modulusBits, byte[] publicExponent);
+ * public static native int RSA_generate_key(int modulusBits, byte[]
+ * publicExponent);
  */
 static jlong NativeCrypto_RSA_generate_key_ex(JNIEnv* env, jclass, jint modulusBits,
                                               jbyteArray publicExponent) {
@@ -1810,6 +2222,7 @@ static jlong NativeCrypto_RSA_generate_key_ex(JNIEnv* env, jclass, jint modulusB
     bssl::UniquePtr<EVP_PKEY> pkey(EVP_PKEY_new());
     if (pkey.get() == nullptr) {
         conscrypt::jniutil::throwOutOfMemory(env, "Unable to allocate RSA key");
+        ERR_clear_error();
         return 0;
     }
 
@@ -2050,22 +2463,30 @@ static void NativeCrypto_chacha20_encrypt_decrypt(JNIEnv* env, jclass, jbyteArra
     JNI_TRACE("chacha20_encrypt_decrypt");
     ScopedByteArrayRO in(env, inBytes);
     if (in.get() == nullptr) {
-        JNI_TRACE("chacha20_encrypt_decrypt => threw exception: could not read input bytes");
+        JNI_TRACE(
+                "chacha20_encrypt_decrypt => threw exception: could not read input "
+                "bytes");
         return;
     }
     ScopedByteArrayRW out(env, outBytes);
     if (out.get() == nullptr) {
-        JNI_TRACE("chacha20_encrypt_decrypt => threw exception: could not read output bytes");
+        JNI_TRACE(
+                "chacha20_encrypt_decrypt => threw exception: could not read output "
+                "bytes");
         return;
     }
     ScopedByteArrayRO key(env, keyBytes);
     if (key.get() == nullptr) {
-        JNI_TRACE("chacha20_encrypt_decrypt => threw exception: could not read key bytes");
+        JNI_TRACE(
+                "chacha20_encrypt_decrypt => threw exception: could not read key "
+                "bytes");
         return;
     }
     ScopedByteArrayRO nonce(env, nonceBytes);
     if (nonce.get() == nullptr) {
-        JNI_TRACE("chacha20_encrypt_decrypt => threw exception: could not read nonce bytes");
+        JNI_TRACE(
+                "chacha20_encrypt_decrypt => threw exception: could not read nonce "
+                "bytes");
         return;
     }
 
@@ -2842,8 +3263,8 @@ static jint NativeCrypto_ECDSA_verify(JNIEnv* env, jclass, jbyteArray data, jint
         unsigned long error = ERR_peek_last_error();
         if ((ERR_GET_LIB(error) == ERR_LIB_ECDSA) &&
             (ERR_GET_REASON(error) == ECDSA_R_BAD_SIGNATURE)) {
-            // This error just means the signature didn't verify, so clear the error and return
-            // a failed verification
+            // This error just means the signature didn't verify, so clear the error
+            // and return a failed verification
             ERR_clear_error();
             JNI_TRACE("ECDSA_verify(%p, %d, %p, %p) => %d", data, dataLen, sig, pkey, result);
             return 0;
@@ -2858,6 +3279,55 @@ static jint NativeCrypto_ECDSA_verify(JNIEnv* env, jclass, jbyteArray data, jint
 
     JNI_TRACE("ECDSA_verify(%p, %d, %p, %p) => %d", data, dataLen, sig, pkey, result);
     return static_cast<jint>(result);
+}
+
+static jbyteArray NativeCrypto_MLDSA44_public_key_from_seed(JNIEnv* env, jclass,
+                                                            jbyteArray privateKeySeed) {
+    CHECK_ERROR_QUEUE_ON_RETURN;
+
+    ScopedByteArrayRO seedArray(env, privateKeySeed);
+    if (seedArray.get() == nullptr) {
+        JNI_TRACE("NativeCrypto_MLDSA44_public_key_from_seed => privateKeySeed == null");
+        return nullptr;
+    }
+
+    MLDSA44_private_key privateKey;
+    if (!MLDSA44_private_key_from_seed(
+                &privateKey, reinterpret_cast<const uint8_t*>(seedArray.get()), seedArray.size())) {
+        JNI_TRACE("MLDSA44_private_key_from_seed failed");
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "MLDSA44_private_key_from_seed");
+        return nullptr;
+    }
+
+    MLDSA44_public_key publicKey;
+    if (!MLDSA44_public_from_private(&publicKey, &privateKey)) {
+        JNI_TRACE("MLDSA44_public_from_private failed");
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "MLDSA44_public_from_private");
+        return nullptr;
+    }
+
+    ScopedLocalRef<jbyteArray> publicKeyRef(
+            env, env->NewByteArray(static_cast<jsize>(MLDSA44_PUBLIC_KEY_BYTES)));
+    if (publicKeyRef.get() == nullptr) {
+        return nullptr;
+    }
+
+    ScopedByteArrayRW publicKeyArray(env, publicKeyRef.get());
+    if (publicKeyArray.get() == nullptr) {
+        return nullptr;
+    }
+
+    CBB cbb;
+    size_t size;
+    if (!CBB_init_fixed(&cbb, reinterpret_cast<uint8_t*>(publicKeyArray.get()),
+                        MLDSA44_PUBLIC_KEY_BYTES) ||
+        !MLDSA44_marshal_public_key(&cbb, &publicKey) || !CBB_finish(&cbb, nullptr, &size) ||
+        size != MLDSA44_PUBLIC_KEY_BYTES) {
+        JNI_TRACE("Failed to serialize ML-DSA public key.");
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "MLDSA44_marshal_public_key");
+        return nullptr;
+    }
+    return publicKeyRef.release();
 }
 
 static jbyteArray NativeCrypto_MLDSA65_public_key_from_seed(JNIEnv* env, jclass,
@@ -3027,13 +3497,54 @@ static jbyteArray NativeCrypto_SLHDSA_SHA2_128S_sign(JNIEnv* env, jclass, jbyteA
         return nullptr;
     }
 
-    uint8_t result[SLHDSA_SHA2_128S_SIGNATURE_BYTES];
-    if (!SLHDSA_SHA2_128S_sign(result,
+    ScopedLocalRef<jbyteArray> resultRef(
+            env, env->NewByteArray(static_cast<jsize>(SLHDSA_SHA2_128S_SIGNATURE_BYTES)));
+    if (resultRef.get() == nullptr) {
+        return nullptr;
+    }
+
+    ScopedByteArrayRW resultArray(env, resultRef.get());
+    if (resultArray.get() == nullptr) {
+        return nullptr;
+    }
+
+    if (!SLHDSA_SHA2_128S_sign(reinterpret_cast<uint8_t*>(resultArray.get()),
                                reinterpret_cast<const unsigned char*>(privateKeyArray.get()),
                                reinterpret_cast<const unsigned char*>(dataArray.get()), dataLen,
                                /* context */ NULL, /* context_len */ 0)) {
         JNI_TRACE("SLHDSA_SHA2_128S_sign failed");
         conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "SLHDSA_SHA2_128S_sign");
+        return nullptr;
+    }
+
+    return resultRef.release();
+}
+
+static jbyteArray NativeCrypto_SLHDSA_SHA2_128S_prehash_sign(JNIEnv* env, jclass, jbyteArray data,
+                                                             jint dataLen, jint hashNid,
+                                                             jbyteArray privateKey) {
+    CHECK_ERROR_QUEUE_ON_RETURN;
+
+    ScopedByteArrayRO privateKeyArray(env, privateKey);
+    if (privateKeyArray.get() == nullptr) {
+        JNI_TRACE("NativeCrypto_SLHDSA_SHA2_128S_prehash_sign => privateKey == null");
+        return nullptr;
+    }
+
+    if (privateKeyArray.size() != SLHDSA_SHA2_128S_PRIVATE_KEY_BYTES) {
+        conscrypt::jniutil::throwException(env, "java/lang/IllegalArgumentException",
+                                           "Private key array length != 64");
+        return nullptr;
+    }
+
+    ScopedByteArrayRO dataArray(env, data);
+    if (dataArray.get() == nullptr) {
+        return nullptr;
+    }
+
+    if (ARRAY_OFFSET_LENGTH_INVALID(dataArray, 0, dataLen)) {
+        conscrypt::jniutil::throwException(env, "java/lang/ArrayIndexOutOfBoundsException",
+                                           "dataLen");
         return nullptr;
     }
 
@@ -3047,7 +3558,19 @@ static jbyteArray NativeCrypto_SLHDSA_SHA2_128S_sign(JNIEnv* env, jclass, jbyteA
     if (resultArray.get() == nullptr) {
         return nullptr;
     }
-    memcpy(resultArray.get(), result, SLHDSA_SHA2_128S_SIGNATURE_BYTES);
+
+    int success = SLHDSA_SHA2_128S_prehash_warning_nonstandard_sign(
+            reinterpret_cast<uint8_t*>(resultArray.get()),
+            reinterpret_cast<const unsigned char*>(privateKeyArray.get()),
+            reinterpret_cast<const unsigned char*>(dataArray.get()), dataLen, hashNid,
+            /* context */ NULL, /* context_len */ 0);
+
+    if (!success) {
+        JNI_TRACE("SLHDSA_SHA2_128S_prehash_sign failed");
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "SLHDSA_SHA2_128S_prehash_sign");
+        return nullptr;
+    }
+
     return resultRef.release();
 }
 
@@ -3094,6 +3617,50 @@ static jint NativeCrypto_SLHDSA_SHA2_128S_verify(JNIEnv* env, jclass, jbyteArray
     return static_cast<jint>(result);
 }
 
+static jint NativeCrypto_SLHDSA_SHA2_128S_prehash_verify(JNIEnv* env, jclass, jbyteArray data,
+                                                         jint dataLen, jbyteArray sig, jint hashNid,
+                                                         jbyteArray publicKey) {
+    CHECK_ERROR_QUEUE_ON_RETURN;
+
+    ScopedByteArrayRO publicKeyArray(env, publicKey);
+    if (publicKeyArray.get() == nullptr) {
+        JNI_TRACE("NativeCrypto_SLHDSA_SHA2_128S_prehash_verify => publicKey == null");
+        return -1;
+    }
+
+    if (publicKeyArray.size() != SLHDSA_SHA2_128S_PUBLIC_KEY_BYTES) {
+        conscrypt::jniutil::throwException(env, "java/lang/IllegalArgumentException",
+                                           "Public key array length != 32");
+        return -1;
+    }
+
+    ScopedByteArrayRO dataArray(env, data);
+    if (dataArray.get() == nullptr) {
+        return -1;
+    }
+
+    if (ARRAY_OFFSET_LENGTH_INVALID(dataArray, 0, dataLen)) {
+        conscrypt::jniutil::throwException(env, "java/lang/ArrayIndexOutOfBoundsException",
+                                           "dataLen");
+        return -1;
+    }
+
+    ScopedByteArrayRO sigArray(env, sig);
+    if (sigArray.get() == nullptr) {
+        return -1;
+    }
+
+    int result = SLHDSA_SHA2_128S_prehash_warning_nonstandard_verify(
+            reinterpret_cast<const unsigned char*>(sigArray.get()), sigArray.size(),
+            reinterpret_cast<const unsigned char*>(publicKeyArray.get()),
+            reinterpret_cast<const unsigned char*>(dataArray.get()), dataLen, hashNid,
+            /*context=*/NULL, /*context_len=*/0);
+
+    JNI_TRACE("NativeCrypto_SLHDSA_SHA2_128S_prehash_verify(%p, %p, %p) => %d", publicKey, sig,
+              data, result);
+    return static_cast<jint>(result);
+}
+
 static jboolean NativeCrypto_X25519(JNIEnv* env, jclass, jbyteArray outArray,
                                     jbyteArray privkeyArray, jbyteArray pubkeyArray) {
     CHECK_ERROR_QUEUE_ON_RETURN;
@@ -3105,16 +3672,31 @@ static jboolean NativeCrypto_X25519(JNIEnv* env, jclass, jbyteArray outArray,
                   pubkeyArray);
         return JNI_FALSE;
     }
+    if (out.size() != 32) {
+        conscrypt::jniutil::throwException(env, "java/lang/IllegalArgumentException",
+                                           "Output array length != 32");
+        return JNI_FALSE;
+    }
 
     ScopedByteArrayRO privkey(env, privkeyArray);
     if (privkey.get() == nullptr) {
         JNI_TRACE("X25519(%p) => privkey == null", outArray);
         return JNI_FALSE;
     }
+    if (privkey.size() != 32) {
+        conscrypt::jniutil::throwException(env, "java/lang/IllegalArgumentException",
+                                           "Private key array length != 32");
+        return JNI_FALSE;
+    }
 
     ScopedByteArrayRO pubkey(env, pubkeyArray);
     if (pubkey.get() == nullptr) {
         JNI_TRACE("X25519(%p) => pubkey == null", outArray);
+        return JNI_FALSE;
+    }
+    if (pubkey.size() != 32) {
+        conscrypt::jniutil::throwException(env, "java/lang/IllegalArgumentException",
+                                           "Public key array length != 32");
         return JNI_FALSE;
     }
 
@@ -3239,6 +3821,108 @@ static jbyteArray NativeCrypto_XWING_public_key_from_seed(JNIEnv* env, jclass,
         return nullptr;
     }
 
+    return publicKeyRef.release();
+}
+
+static jbyteArray NativeCrypto_MLKEM768_public_key_from_seed(JNIEnv* env, jclass,
+                                                             jbyteArray privateKeySeed) {
+    CHECK_ERROR_QUEUE_ON_RETURN;
+
+    ScopedByteArrayRO seedArray(env, privateKeySeed);
+    if (seedArray.get() == nullptr) {
+        JNI_TRACE("MLKEM768_public_key_from_seed => privateKeySeed == null");
+        return nullptr;
+    }
+
+    if (seedArray.size() != MLKEM_SEED_BYTES) {
+        conscrypt::jniutil::throwException(env, "java/lang/IllegalArgumentException",
+                                           "privateKeySeed length != 64");
+        return nullptr;
+    }
+
+    MLKEM768_private_key privateKey;
+    if (!MLKEM768_private_key_from_seed(
+                &privateKey, reinterpret_cast<const uint8_t*>(seedArray.get()), seedArray.size())) {
+        JNI_TRACE("MLKEM768_private_key_from_seed failed");
+        conscrypt::jniutil::throwIllegalArgumentException(env,
+                                                          "MLKEM768_private_key_from_seed failed");
+        return nullptr;
+    }
+
+    MLKEM768_public_key publicKey;
+    MLKEM768_public_from_private(&publicKey, &privateKey);
+
+    ScopedLocalRef<jbyteArray> publicKeyRef(
+            env, env->NewByteArray(static_cast<jsize>(MLKEM768_PUBLIC_KEY_BYTES)));
+    if (publicKeyRef.get() == nullptr) {
+        return nullptr;
+    }
+    ScopedByteArrayRW publicKeyArray(env, publicKeyRef.get());
+    if (publicKeyArray.get() == nullptr) {
+        return nullptr;
+    }
+
+    CBB cbb;
+    size_t size;
+    if (!CBB_init_fixed(&cbb, reinterpret_cast<uint8_t*>(publicKeyArray.get()),
+                        publicKeyArray.size()) ||
+        !MLKEM768_marshal_public_key(&cbb, &publicKey) || !CBB_finish(&cbb, nullptr, &size) ||
+        size != MLKEM768_PUBLIC_KEY_BYTES) {
+        JNI_TRACE("MLKEM768_marshal_public_key failed");
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "MLKEM768_marshal_public_key");
+        return nullptr;
+    }
+    return publicKeyRef.release();
+}
+
+static jbyteArray NativeCrypto_MLKEM1024_public_key_from_seed(JNIEnv* env, jclass,
+                                                              jbyteArray privateKeySeed) {
+    CHECK_ERROR_QUEUE_ON_RETURN;
+
+    ScopedByteArrayRO seedArray(env, privateKeySeed);
+    if (seedArray.get() == nullptr) {
+        JNI_TRACE("MLKEM1024_public_key_from_seed => privateKeySeed == null");
+        return nullptr;
+    }
+
+    if (seedArray.size() != MLKEM_SEED_BYTES) {
+        conscrypt::jniutil::throwException(env, "java/lang/IllegalArgumentException",
+                                           "privateKeySeed length != 64");
+        return nullptr;
+    }
+
+    MLKEM1024_private_key privateKey;
+    if (!MLKEM1024_private_key_from_seed(
+                &privateKey, reinterpret_cast<const uint8_t*>(seedArray.get()), seedArray.size())) {
+        JNI_TRACE("MLKEM1024_private_key_from_seed failed");
+        conscrypt::jniutil::throwIllegalArgumentException(env,
+                                                          "MLKEM1024_private_key_from_seed failed");
+        return nullptr;
+    }
+
+    MLKEM1024_public_key publicKey;
+    MLKEM1024_public_from_private(&publicKey, &privateKey);
+
+    ScopedLocalRef<jbyteArray> publicKeyRef(
+            env, env->NewByteArray(static_cast<jsize>(MLKEM1024_PUBLIC_KEY_BYTES)));
+    if (publicKeyRef.get() == nullptr) {
+        return nullptr;
+    }
+    ScopedByteArrayRW publicKeyArray(env, publicKeyRef.get());
+    if (publicKeyArray.get() == nullptr) {
+        return nullptr;
+    }
+
+    CBB cbb;
+    size_t size;
+    if (!CBB_init_fixed(&cbb, reinterpret_cast<uint8_t*>(publicKeyArray.get()),
+                        publicKeyArray.size()) ||
+        !MLKEM1024_marshal_public_key(&cbb, &publicKey) || !CBB_finish(&cbb, nullptr, &size) ||
+        size != MLKEM1024_PUBLIC_KEY_BYTES) {
+        JNI_TRACE("MLKEM1024_marshal_public_key failed");
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "MLKEM1024_marshal_public_key");
+        return nullptr;
+    }
     return publicKeyRef.release();
 }
 
@@ -3440,11 +4124,11 @@ static jlong evpDigestSignVerifyInit(JNIEnv* env,
     }
     JNI_TRACE("%s(%p, %p, %p) <- ptr", jniName, mdCtx, md, pkey);
 
-    // Allow md to be null for ED25519, ML_DSA_65, and ML_DSA_87. See
+    // Allow md to be null for ED25519, ML_DSA_44, ML_DSA_65, and ML_DSA_87. See
     // https://github.com/google/boringssl/blob/main/include/openssl/evp.h
     int pkey_id = EVP_PKEY_id(pkey);
-    if (md == nullptr && (pkey_id != EVP_PKEY_ED25519 && pkey_id != EVP_PKEY_ML_DSA_65 &&
-                          pkey_id != EVP_PKEY_ML_DSA_87)) {
+    if (md == nullptr && (pkey_id != EVP_PKEY_ED25519 && pkey_id != EVP_PKEY_ML_DSA_44 &&
+                          pkey_id != EVP_PKEY_ML_DSA_65 && pkey_id != EVP_PKEY_ML_DSA_87)) {
         JNI_TRACE("ctx=%p %s => md == null", mdCtx, jniName);
         conscrypt::jniutil::throwNullPointerException(env, "md == null");
         return 0;
@@ -3528,18 +4212,18 @@ static void evpUpdate(JNIEnv* env, jobject evpMdCtxRef, jbyteArray inJavaBytes, 
 
     int update_func_result = -1;
     if (conscrypt::jniutil::isGetByteArrayElementsLikelyToReturnACopy(array_size)) {
-        // GetByteArrayElements is expected to return a copy. Use GetByteArrayRegion instead, to
-        // avoid copying the whole array.
+        // GetByteArrayElements is expected to return a copy. Use GetByteArrayRegion
+        // instead, to avoid copying the whole array.
         if (in_size <= 1024) {
-            // For small chunk, it's more efficient to use a bit more space on the stack instead of
-            // allocating a new buffer.
+            // For small chunk, it's more efficient to use a bit more space on the
+            // stack instead of allocating a new buffer.
             jbyte buf[1024];
             env->GetByteArrayRegion(inJavaBytes, in_offset, in_size, buf);
             update_func_result = update_func(mdCtx, reinterpret_cast<const unsigned char*>(buf),
                                              static_cast<size_t>(in_size));
         } else {
-            // For large chunk, allocate a 64 kB buffer and stream the chunk into update_func
-            // through the buffer, stopping as soon as update_func fails.
+            // For large chunk, allocate a 64 kB buffer and stream the chunk into
+            // update_func through the buffer, stopping as soon as update_func fails.
             jint remaining = in_size;
             jint buf_size = (remaining >= 65536) ? 65536 : remaining;
             std::unique_ptr<jbyte[]> buf(new jbyte[static_cast<unsigned int>(buf_size)]);
@@ -3562,9 +4246,10 @@ static void evpUpdate(JNIEnv* env, jobject evpMdCtxRef, jbyteArray inJavaBytes, 
             }
         }
     } else {
-        // GetByteArrayElements is expected to not return a copy. Use GetByteArrayElements.
-        // We're not using ScopedByteArrayRO here because its an implementation detail whether it'll
-        // use GetByteArrayElements or another approach.
+        // GetByteArrayElements is expected to not return a copy. Use
+        // GetByteArrayElements. We're not using ScopedByteArrayRO here because its
+        // an implementation detail whether it'll use GetByteArrayElements or
+        // another approach.
         jbyte* array_elements = env->GetByteArrayElements(inJavaBytes, nullptr);
         if (array_elements == nullptr) {
             conscrypt::jniutil::throwOutOfMemory(env, "Unable to obtain elements of inBytes");
@@ -3710,8 +4395,9 @@ static jboolean NativeCrypto_EVP_DigestVerifyFinal(JNIEnv* env, jclass, jobject 
         return 0;
     }
 
-    // If the signature did not verify, BoringSSL error queue contains an error (BAD_SIGNATURE).
-    // Clear the error queue to prevent its state from affecting future operations.
+    // If the signature did not verify, BoringSSL error queue contains an error
+    // (BAD_SIGNATURE). Clear the error queue to prevent its state from affecting
+    // future operations.
     ERR_clear_error();
 
     JNI_TRACE("EVP_DigestVerifyFinal(%p) => %d", mdCtx, result);
@@ -3745,12 +4431,12 @@ static jbyteArray NativeCrypto_EVP_DigestSign(JNIEnv* env, jclass, jobject evpMd
     jint in_offset = inOffset;
     jint in_size = inLength;
 
-    jbyte* array_elements = env->GetByteArrayElements(inJavaBytes, nullptr);
-    if (array_elements == nullptr) {
+    ScopedByteArrayRO array_elements(env, inJavaBytes);
+    if (array_elements.get() == nullptr) {
         conscrypt::jniutil::throwOutOfMemory(env, "Unable to obtain elements of inBytes");
         return nullptr;
     }
-    const unsigned char* buf = reinterpret_cast<const unsigned char*>(array_elements);
+    const unsigned char* buf = reinterpret_cast<const unsigned char*>(array_elements.get());
     const unsigned char* inStart = buf + in_offset;
     size_t inLen = static_cast<size_t>(in_size);
 
@@ -3841,8 +4527,9 @@ static jboolean NativeCrypto_EVP_DigestVerify(JNIEnv* env, jclass, jobject evpMd
         return 0;
     }
 
-    // If the signature did not verify, BoringSSL error queue contains an error (BAD_SIGNATURE).
-    // Clear the error queue to prevent its state from affecting future operations.
+    // If the signature did not verify, BoringSSL error queue contains an error
+    // (BAD_SIGNATURE). Clear the error queue to prevent its state from affecting
+    // future operations.
     ERR_clear_error();
 
     JNI_TRACE("EVP_DigestVerify(%p) => %d", mdCtx, result);
@@ -4078,6 +4765,35 @@ static void NativeCrypto_EVP_PKEY_CTX_set_rsa_oaep_label(JNIEnv* env, jclass, jl
     JNI_TRACE("EVP_PKEY_CTX_set_rsa_oaep_label(%p, %p) => success", pkeyCtx, labelJava);
 }
 
+static void NativeCrypto_EVP_PKEY_CTX_set1_signature_context_string(JNIEnv* env, jclass,
+                                                                    jlong pkeyCtxRef,
+                                                                    jbyteArray contextJava) {
+    CHECK_ERROR_QUEUE_ON_RETURN;
+    EVP_PKEY_CTX* pkeyCtx = reinterpret_cast<EVP_PKEY_CTX*>(pkeyCtxRef);
+    JNI_TRACE("EVP_PKEY_CTX_set1_signature_context_string(%p, %p)", pkeyCtx, contextJava);
+    if (pkeyCtx == nullptr) {
+        conscrypt::jniutil::throwNullPointerException(env, "pkeyCtx == null");
+        return;
+    }
+
+    ScopedByteArrayRO contextBytes(env, contextJava);
+    if (contextBytes.get() == nullptr) {
+        return;
+    }
+
+    if (EVP_PKEY_CTX_set1_signature_context_string(
+                pkeyCtx, reinterpret_cast<const uint8_t*>(contextBytes.get()),
+                contextBytes.size()) <= 0) {
+        JNI_TRACE("ctx=%p EVP_PKEY_CTX_set1_signature_context_string => threw exception", pkeyCtx);
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(
+                env, "EVP_PKEY_CTX_set1_signature_context_string");
+        return;
+    }
+
+    JNI_TRACE("EVP_PKEY_CTX_set1_signature_context_string(%p, %p) => success", pkeyCtx,
+              contextJava);
+}
+
 static jlong NativeCrypto_EVP_get_cipherbyname(JNIEnv* env, jclass, jstring algorithm) {
     CHECK_ERROR_QUEUE_ON_RETURN;
     JNI_TRACE("EVP_get_cipherbyname(%p)", algorithm);
@@ -4182,8 +4898,8 @@ static void NativeCrypto_EVP_CipherInit_ex(JNIEnv* env, jclass, jobject ctxRef, 
 }
 
 /*
- *  public static native int EVP_CipherUpdate(long ctx, byte[] out, int outOffset, byte[] in,
- *          int inOffset, int inLength);
+ *  public static native int EVP_CipherUpdate(long ctx, byte[] out, int
+ * outOffset, byte[] in, int inOffset, int inLength);
  */
 static jint NativeCrypto_EVP_CipherUpdate(JNIEnv* env, jclass, jobject ctxRef, jbyteArray outArray,
                                           jint outOffset, jbyteArray inArray, jint inOffset,
@@ -4211,14 +4927,15 @@ static jint NativeCrypto_EVP_CipherUpdate(JNIEnv* env, jclass, jobject ctxRef, j
     if (outBytes.get() == nullptr) {
         return 0;
     }
-    if (ARRAY_OFFSET_LENGTH_INVALID(outBytes, outOffset, inLength)) {
+    if (ARRAY_OFFSET_INVALID(outBytes, outOffset)) {
         conscrypt::jniutil::throwException(env, "java/lang/ArrayIndexOutOfBoundsException",
                                            "outBytes");
         return 0;
     }
 
     JNI_TRACE(
-            "ctx=%p EVP_CipherUpdate in=%p in.length=%zd inOffset=%d inLength=%d out=%p "
+            "ctx=%p EVP_CipherUpdate in=%p in.length=%zd inOffset=%d inLength=%d "
+            "out=%p "
             "out.length=%zd outOffset=%d",
             ctx, inBytes.get(), inBytes.size(), inOffset, inLength, outBytes.get(), outBytes.size(),
             outOffset);
@@ -4226,16 +4943,18 @@ static jint NativeCrypto_EVP_CipherUpdate(JNIEnv* env, jclass, jobject ctxRef, j
     unsigned char* out = reinterpret_cast<unsigned char*>(outBytes.get());
     const unsigned char* in = reinterpret_cast<const unsigned char*>(inBytes.get());
 
-    int outl;
-    if (!EVP_CipherUpdate(ctx, out + outOffset, &outl, in + inOffset, inLength)) {
-        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "EVP_CipherUpdate");
+    size_t outl;
+    if (!EVP_CipherUpdate_ex(ctx, out + outOffset, &outl, outBytes.size() - outOffset,
+                             in + inOffset, inLength)) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "EVP_CipherUpdate_ex");
         JNI_TRACE("ctx=%p EVP_CipherUpdate => threw error", ctx);
         return 0;
     }
 
-    JNI_TRACE("EVP_CipherUpdate(%p, %p, %d, %p, %d) => %d", ctx, outArray, outOffset, inArray,
+    JNI_TRACE("EVP_CipherUpdate(%p, %p, %d, %p, %d) => %zu", ctx, outArray, outOffset, inArray,
               inOffset, outl);
-    return outl;
+    // outl will fit in jint because EVP_CipherUpdate_ex will not output outBytes.size() bytes.
+    return static_cast<jint>(outl);
 }
 
 static jint NativeCrypto_EVP_CipherFinal_ex(JNIEnv* env, jclass, jobject ctxRef,
@@ -4253,19 +4972,25 @@ static jint NativeCrypto_EVP_CipherFinal_ex(JNIEnv* env, jclass, jobject ctxRef,
     if (outBytes.get() == nullptr) {
         return 0;
     }
+    if (ARRAY_OFFSET_INVALID(outBytes, outOffset)) {
+        conscrypt::jniutil::throwException(env, "java/lang/ArrayIndexOutOfBoundsException",
+                                           "outBytes");
+        return 0;
+    }
 
     unsigned char* out = reinterpret_cast<unsigned char*>(outBytes.get());
 
-    int outl;
-    if (!EVP_CipherFinal_ex(ctx, out + outOffset, &outl)) {
+    size_t outl;
+    if (!EVP_CipherFinal_ex2(ctx, out + outOffset, &outl, outBytes.size() - outOffset)) {
         conscrypt::jniutil::throwExceptionFromBoringSSLError(
-                env, "EVP_CipherFinal_ex", conscrypt::jniutil::throwBadPaddingException);
+                env, "EVP_CipherFinal_ex2", conscrypt::jniutil::throwBadPaddingException);
         JNI_TRACE("ctx=%p EVP_CipherFinal_ex => threw error", ctx);
         return 0;
     }
 
-    JNI_TRACE("EVP_CipherFinal(%p, %p, %d) => %d", ctx, outArray, outOffset, outl);
-    return outl;
+    JNI_TRACE("EVP_CipherFinal(%p, %p, %d) => %zu", ctx, outArray, outOffset, outl);
+    // outl will fit in jint because EVP_CipherUpdate_ex will not output outBytes.size() bytes.
+    return static_cast<jint>(outl);
 }
 
 static jint NativeCrypto_EVP_CIPHER_iv_length(JNIEnv* env, jclass, jlong evpCipherRef) {
@@ -4356,7 +5081,8 @@ static void NativeCrypto_EVP_CIPHER_CTX_set_padding(JNIEnv* env, jclass, jobject
         return;
     }
 
-    EVP_CIPHER_CTX_set_padding(ctx, enablePadding);  // Not void, but always returns 1.
+    EVP_CIPHER_CTX_set_padding(ctx,
+                               enablePadding);  // Not void, but always returns 1.
     JNI_TRACE("EVP_CIPHER_CTX_set_padding(%p, %d) => success", ctx, enablePadding);
 }
 
@@ -4522,9 +5248,11 @@ static jint evp_aead_ctx_op(JNIEnv* env, jlong evpAeadRef, jbyteArray keyArray, 
     }
 
     if (ARRAY_OFFSET_INVALID(outBytes, outOffset)) {
-        JNI_TRACE("evp_aead_ctx_op(%p, %p, %d, %p, %d, %p, %p, %d, %d, %p) => out offset invalid",
-                  evpAead, keyArray, tagLen, outArray, outOffset, nonceArray, inArray, inOffset,
-                  inLength, aadArray);
+        JNI_TRACE(
+                "evp_aead_ctx_op(%p, %p, %d, %p, %d, %p, %p, %d, %d, %p) => out offset "
+                "invalid",
+                evpAead, keyArray, tagLen, outArray, outOffset, nonceArray, inArray, inOffset,
+                inLength, aadArray);
         conscrypt::jniutil::throwException(env, "java/lang/ArrayIndexOutOfBoundsException", "out");
         return 0;
     }
@@ -4536,7 +5264,8 @@ static jint evp_aead_ctx_op(JNIEnv* env, jlong evpAeadRef, jbyteArray keyArray, 
 
     if (ARRAY_OFFSET_LENGTH_INVALID(inBytes, inOffset, inLength)) {
         JNI_TRACE(
-                "evp_aead_ctx_op(%p, %p, %d, %p, %d, %p, %p, %d, %d, %p) => in offset/length "
+                "evp_aead_ctx_op(%p, %p, %d, %p, %d, %p, %p, %d, %d, %p) => in "
+                "offset/length "
                 "invalid",
                 evpAead, keyArray, tagLen, outArray, outOffset, nonceArray, inArray, inOffset,
                 inLength, aadArray);
@@ -4743,14 +5472,15 @@ static jbyteArray NativeCrypto_EVP_HPKE_CTX_open(JNIEnv* env, jclass, jobject re
 
     size_t plaintextLen;
     std::vector<uint8_t> plaintext(ciphertext.size());
-    if (!EVP_HPKE_CTX_open(/* ctx= */ ctx,
-                           /* out= */ plaintext.data(),
-                           /* out_len= */ &plaintextLen,
-                           /* max_out_len= */ plaintext.size(),
-                           /* in= */ reinterpret_cast<const uint8_t*>(ciphertext.get()),
-                           /* in_len= */ ciphertext.size(),
-                           /* aad= */ aad,
-                           /* aad_len= */ aadLen)) {
+    if (!EVP_HPKE_CTX_open(
+                /* ctx= */ ctx,
+                /* out= */ plaintext.data(),
+                /* out_len= */ &plaintextLen,
+                /* max_out_len= */ plaintext.size(),
+                /* in= */ reinterpret_cast<const uint8_t*>(ciphertext.get()),
+                /* in_len= */ ciphertext.size(),
+                /* aad= */ aad,
+                /* aad_len= */ aadLen)) {
         conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "EVP_HPKE_CTX_open");
         return {};
     }
@@ -4801,14 +5531,15 @@ static jbyteArray NativeCrypto_EVP_HPKE_CTX_seal(JNIEnv* env, jclass, jobject se
     std::vector<uint8_t> encrypted(env->GetArrayLength(plaintextArray) +
                                    EVP_HPKE_CTX_max_overhead(ctx));
     size_t encryptedLen;
-    if (!EVP_HPKE_CTX_seal(/* ctx= */ ctx,
-                           /* out= */ encrypted.data(),
-                           /* out_len= */ &encryptedLen,
-                           /* max_out_len= */ encrypted.size(),
-                           /* in= */ reinterpret_cast<const uint8_t*>(plaintext.get()),
-                           /* in_len= */ plaintext.size(),
-                           /* aad= */ aad,
-                           /* aad_len= */ aadLen)) {
+    if (!EVP_HPKE_CTX_seal(
+                /* ctx= */ ctx,
+                /* out= */ encrypted.data(),
+                /* out_len= */ &encryptedLen,
+                /* max_out_len= */ encrypted.size(),
+                /* in= */ reinterpret_cast<const uint8_t*>(plaintext.get()),
+                /* in_len= */ plaintext.size(),
+                /* aad= */ aad,
+                /* aad_len= */ aadLen)) {
         conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "EVP_HPKE_CTX_seal");
         return {};
     }
@@ -4854,6 +5585,10 @@ const EVP_HPKE_KDF* getHpkeKdf(JNIEnv* env, jint kdfValue) {
 const EVP_HPKE_KEM* getHpkeKem(JNIEnv* env, jint kemValue) {
     if (kemValue == EVP_HPKE_DHKEM_X25519_HKDF_SHA256) {
         return EVP_hpke_x25519_hkdf_sha256();
+    } else if (kemValue == EVP_HPKE_MLKEM768) {
+        return EVP_hpke_mlkem768();
+    } else if (kemValue == EVP_HPKE_MLKEM1024) {
+        return EVP_hpke_mlkem1024();
     } else if (kemValue == EVP_HPKE_XWING) {
         return EVP_hpke_xwing();
     } else {
@@ -4895,10 +5630,11 @@ static jobject NativeCrypto_EVP_HPKE_CTX_setup_base_mode_recipient(
 
     bssl::ScopedEVP_HPKE_KEY key;
 
-    if (!EVP_HPKE_KEY_init(/* key= */ key.get(),
-                           /* kem= */ kem,
-                           /* priv_key= */ reinterpret_cast<const uint8_t*>(privateKey.get()),
-                           /* priv_key_len= */ privateKey.size())) {
+    if (!EVP_HPKE_KEY_init(
+                /* key= */ key.get(),
+                /* kem= */ kem,
+                /* priv_key= */ reinterpret_cast<const uint8_t*>(privateKey.get()),
+                /* priv_key_len= */ privateKey.size())) {
         conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "EVP_HPKE_CTX_setup_recipient");
         return nullptr;
     }
@@ -4917,14 +5653,15 @@ static jobject NativeCrypto_EVP_HPKE_CTX_setup_base_mode_recipient(
 
     bssl::UniquePtr<EVP_HPKE_CTX> ctx(EVP_HPKE_CTX_new());
     ScopedByteArrayRO enc(env, encArray);
-    if (!EVP_HPKE_CTX_setup_recipient(/* ctx= */ ctx.get(),
-                                      /* key= */ key.get(),
-                                      /* kdf= */ kdf,
-                                      /* aead= */ aead,
-                                      /* enc= */ reinterpret_cast<const uint8_t*>(enc.get()),
-                                      /* enc_len= */ enc.size(),
-                                      /* info= */ info,
-                                      /* info_len= */ infoLen)) {
+    if (!EVP_HPKE_CTX_setup_recipient(
+                /* ctx= */ ctx.get(),
+                /* key= */ key.get(),
+                /* kdf= */ kdf,
+                /* aead= */ aead,
+                /* enc= */ reinterpret_cast<const uint8_t*>(enc.get()),
+                /* enc_len= */ enc.size(),
+                /* info= */ info,
+                /* info_len= */ infoLen)) {
         conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "EVP_HPKE_CTX_setup_recipient");
         return nullptr;
     }
@@ -4989,7 +5726,8 @@ static jobjectArray NativeCrypto_EVP_HPKE_CTX_setup_base_mode_sender(JNIEnv* env
                 /* kem= */ kem,
                 /* kdf= */ kdf,
                 /* aead= */ aead,
-                /* peer_public_key= */ reinterpret_cast<const uint8_t*>(peer_public_key.get()),
+                /* peer_public_key= */
+                reinterpret_cast<const uint8_t*>(peer_public_key.get()),
                 /* peer_public_key_len= */ peer_public_key.size(),
                 /* info= */ info,
                 /* info_len= */ infoLen)) {
@@ -5076,7 +5814,8 @@ static jobjectArray NativeCrypto_EVP_HPKE_CTX_setup_base_mode_sender_with_seed_f
                 /* kem= */ kem,
                 /* kdf= */ kdf,
                 /* aead= */ aead,
-                /* peer_public_key= */ reinterpret_cast<const uint8_t*>(peer_public_key.get()),
+                /* peer_public_key= */
+                reinterpret_cast<const uint8_t*>(peer_public_key.get()),
                 /* peer_public_key_len= */ peer_public_key.size(),
                 /* info= */ info,
                 /* info_len= */ infoLen,
@@ -5279,6 +6018,7 @@ static jlong NativeCrypto_HMAC_CTX_new(JNIEnv* env, jclass) {
     auto hmacCtx = HMAC_CTX_new();
     if (hmacCtx == nullptr) {
         conscrypt::jniutil::throwOutOfMemory(env, "Unable to allocate HMAC_CTX");
+        ERR_clear_error();
         return 0;
     }
 
@@ -5411,7 +6151,8 @@ static void NativeCrypto_HMAC_Reset(JNIEnv* env, jclass, jobject hmacCtxRef) {
 
     // HMAC_Init_ex with all nulls will reuse the existing key. This is slightly
     // more efficient than re-initializing the context with the key again.
-    if (!HMAC_Init_ex(hmacCtx, /*key=*/nullptr, /*key_len=*/0, /*md=*/nullptr, /*impl=*/nullptr)) {
+    if (!HMAC_Init_ex(hmacCtx, /*key=*/nullptr, /*key_len=*/0, /*md=*/nullptr,
+                      /*impl=*/nullptr)) {
         JNI_TRACE("HMAC_Reset(%p) => threw exception", hmacCtx);
         conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "HMAC_Init_ex");
         return;
@@ -5526,6 +6267,7 @@ static jstring X509_NAME_to_jstring(JNIEnv* env, X509_NAME* name, unsigned long 
     bssl::UniquePtr<BIO> buffer(BIO_new(BIO_s_mem()));
     if (buffer.get() == nullptr) {
         conscrypt::jniutil::throwOutOfMemory(env, "Unable to allocate BIO");
+        ERR_clear_error();
         JNI_TRACE("X509_NAME_to_jstring(%p) => threw error", name);
         return nullptr;
     }
@@ -5576,12 +6318,9 @@ static jobject GENERAL_NAME_to_jobject(JNIEnv* env, GENERAL_NAME* gen) {
             /* Write in RFC 2253 format */
             return X509_NAME_to_jstring(env, gen->d.directoryName, XN_FLAG_RFC2253);
         case GEN_IPADD: {
-#ifdef _WIN32
-            void* ip = reinterpret_cast<void*>(gen->d.ip->data);
-#else
-            const void* ip = reinterpret_cast<const void*>(gen->d.ip->data);
-#endif
-            if (gen->d.ip->length == 4) {
+            const uint8_t* ip = ASN1_STRING_get0_data(gen->d.ip);
+            int ip_len = ASN1_STRING_length(gen->d.ip);
+            if (ip_len == 4) {
                 // IPv4
                 std::unique_ptr<char[]> buffer(new char[INET_ADDRSTRLEN]);
                 if (inet_ntop(AF_INET, ip, buffer.get(), INET_ADDRSTRLEN) != nullptr) {
@@ -5591,7 +6330,7 @@ static jobject GENERAL_NAME_to_jobject(JNIEnv* env, GENERAL_NAME* gen) {
                     JNI_TRACE("GENERAL_NAME_to_jobject(%p) => IPv4 failed %s", gen,
                               strerror(errno));
                 }
-            } else if (gen->d.ip->length == 16) {
+            } else if (ip_len == 16) {
                 // IPv6
                 std::unique_ptr<char[]> buffer(new char[INET6_ADDRSTRLEN]);
                 if (inet_ntop(AF_INET6, ip, buffer.get(), INET6_ADDRSTRLEN) != nullptr) {
@@ -5671,8 +6410,10 @@ static jobjectArray NativeCrypto_get_X509_GENERAL_NAME_stack(JNIEnv* env, jclass
         GENERAL_NAME* gen = sk_GENERAL_NAME_value(gn_stack.get(), static_cast<size_t>(i));
         ScopedLocalRef<jobject> val(env, GENERAL_NAME_to_jobject(env, gen));
         if (env->ExceptionCheck()) {
-            JNI_TRACE("get_X509_GENERAL_NAME_stack(%p, %d) => threw exception parsing gen name",
-                      x509, type);
+            JNI_TRACE(
+                    "get_X509_GENERAL_NAME_stack(%p, %d) => threw exception parsing gen "
+                    "name",
+                    x509, type);
             return nullptr;
         }
 
@@ -5700,8 +6441,10 @@ static jobjectArray NativeCrypto_get_X509_GENERAL_NAME_stack(JNIEnv* env, jclass
     }
 
     if (count == 0) {
-        JNI_TRACE("get_X509_GENERAL_NAME_stack(%p, %d) shrunk from %d to 0; returning nullptr",
-                  x509, type, origCount);
+        JNI_TRACE(
+                "get_X509_GENERAL_NAME_stack(%p, %d) shrunk from %d to 0; returning "
+                "nullptr",
+                x509, type, origCount);
         joa.reset(nullptr);
     } else if (origCount != count) {
         JNI_TRACE("get_X509_GENERAL_NAME_stack(%p, %d) shrunk from %d to %d", x509, type, origCount,
@@ -5912,8 +6655,8 @@ static jbyteArray NativeCrypto_get_X509_tbs_cert_without_ext(JNIEnv* env, jclass
         return nullptr;
     }
 
-    // Remove the extension and re-encode the TBSCertificate. Note |i2d_re_X509_tbs| ignores the
-    // cached encoding.
+    // Remove the extension and re-encode the TBSCertificate. Note
+    // |i2d_re_X509_tbs| ignores the cached encoding.
     X509_EXTENSION_free(X509_delete_ext(copy.get(), extIndex));
     return ASN1ToByteArray<X509>(env, copy.get(), i2d_re_X509_tbs);
 }
@@ -5934,10 +6677,11 @@ static jint NativeCrypto_get_X509_ex_flags(JNIEnv* env, jclass, jlong x509Ref,
     // X509_get_extension_flags sometimes leaves values in the error queue. See
     // https://crbug.com/boringssl/382.
     //
-    // TODO(https://github.com/google/conscrypt/issues/916): This function is used to check
-    // EXFLAG_CA, but does not check EXFLAG_INVALID. Fold the two JNI calls in getBasicConstraints()
-    // together and handle errors. (See also NativeCrypto_get_X509_ex_pathlen.) From there, limit
-    // this JNI call to EXFLAG_CRITICAL.
+    // TODO(https://github.com/google/conscrypt/issues/916): This function is used
+    // to check EXFLAG_CA, but does not check EXFLAG_INVALID. Fold the two JNI
+    // calls in getBasicConstraints() together and handle errors. (See also
+    // NativeCrypto_get_X509_ex_pathlen.) From there, limit this JNI call to
+    // EXFLAG_CRITICAL.
     ERR_clear_error();
     return flags;
 }
@@ -6222,11 +6966,12 @@ static jbyteArray get_X509_ALGOR_parameter(JNIEnv* env, const X509_ALGOR* algor)
         return nullptr;
     }
 
-    // The OpenSSL 1.1.x API lacks a function to get the ASN1_TYPE out of X509_ALGOR directly, so
-    // recreate it from the returned components.
+    // The OpenSSL 1.1.x API lacks a function to get the ASN1_TYPE out of
+    // X509_ALGOR directly, so recreate it from the returned components.
     bssl::UniquePtr<ASN1_TYPE> param(ASN1_TYPE_new());
     if (!param || !ASN1_TYPE_set1(param.get(), param_type, param_value)) {
         conscrypt::jniutil::throwOutOfMemory(env, "Unable to serialize parameter");
+        ERR_clear_error();
         return nullptr;
     }
 
@@ -6436,8 +7181,9 @@ static void NativeCrypto_X509_REVOKED_print(JNIEnv* env, jclass, jlong bioRef, j
     BIO_printf(bio, "\nRevocation Date: ");
     ASN1_TIME_print(bio, X509_REVOKED_get0_revocationDate(revoked));
     BIO_printf(bio, "\n");
-    // TODO(davidben): Should the flags parameter be |X509V3_EXT_DUMP_UNKNOWN| so we don't error on
-    // unknown extensions. Alternatively, maybe we can use a simpler toString() implementation.
+    // TODO(davidben): Should the flags parameter be |X509V3_EXT_DUMP_UNKNOWN| so
+    // we don't error on unknown extensions. Alternatively, maybe we can use a
+    // simpler toString() implementation.
     X509V3_extensions_print(bio, "CRL entry extensions", X509_REVOKED_get0_extensions(revoked), 0,
                             0);
 }
@@ -6573,6 +7319,7 @@ static void NativeCrypto_ASN1_TIME_to_Calendar(JNIEnv* env, jclass, jlong asn1Ti
     if (gen.get() == nullptr) {
         conscrypt::jniutil::throwParsingException(env,
                                                   "ASN1_TIME_to_generalizedtime returned null");
+        ERR_clear_error();
         return;
     }
 
@@ -6742,6 +7489,75 @@ static jstring NativeCrypto_asn1_read_oid(JNIEnv* env, jclass, jlong cbsRef) {
     return ASN1_OBJECT_to_OID_string(env, obj);
 }
 
+static jstring NativeCrypto_asn1_read_oid_raw(JNIEnv* env, jclass, jlong cbsRef) {
+    CHECK_ERROR_QUEUE_ON_RETURN;
+    CbsHandle* cbs = reinterpret_cast<CbsHandle*>(static_cast<uintptr_t>(cbsRef));
+    JNI_TRACE("asn1_read_oid_raw(%p)", cbs);
+
+    CBS oid_cbs;
+    if (!CBS_get_asn1(cbs->cbs.get(), &oid_cbs, CBS_ASN1_OBJECT)) {
+        conscrypt::jniutil::throwIOException(env, "Error reading ASN.1 encoding");
+        return nullptr;
+    }
+    if (!CBS_is_valid_asn1_oid(&oid_cbs)) {
+        conscrypt::jniutil::throwIOException(env, "Error reading ASN.1 encoding: OID not valid");
+        return nullptr;
+    }
+    char* oid_text = CBS_asn1_oid_to_text(&oid_cbs);
+    if (oid_text == nullptr) {
+        conscrypt::jniutil::throwIOException(
+                env, "Error reading ASN.1 encoding: could not convert OID to text");
+        return nullptr;
+    }
+    jstring result = env->NewStringUTF(oid_text);
+    OPENSSL_free(oid_text);
+
+    return result;
+}
+
+// This function reads the raw BITSTRING payload from the given CBS, and
+// verifies that the padding byte matches the expected value. It returns the
+// payload as a byte array.
+static jbyteArray NativeCrypto_asn1_read_bitstring_payload(JNIEnv* env, jclass, jlong cbsRef,
+                                                           jint expectedUnusedBits) {
+    CHECK_ERROR_QUEUE_ON_RETURN;
+    CbsHandle* cbs = reinterpret_cast<CbsHandle*>(static_cast<uintptr_t>(cbsRef));
+    JNI_TRACE("asn1_read_bitstring_payload(%p)", cbs);
+
+    CBS bitstring_cbs;
+    if (!CBS_get_asn1(cbs->cbs.get(), &bitstring_cbs, CBS_ASN1_BITSTRING)) {
+        conscrypt::jniutil::throwIOException(env, "Error reading ASN.1 encoding");
+        return nullptr;
+    }
+    if (CBS_len(&bitstring_cbs) == 0) {
+        conscrypt::jniutil::throwIOException(env, "Error reading ASN.1 encoding: empty bitstring");
+        return nullptr;
+    }
+    uint8_t padding;
+    if (!CBS_get_u8(&bitstring_cbs, &padding)) {
+        conscrypt::jniutil::throwIOException(env, "Error reading ASN.1 encoding");
+        return nullptr;
+    }
+    if (padding != static_cast<uint8_t>(expectedUnusedBits)) {
+        conscrypt::jniutil::throwIOException(
+                env, "Error reading ASN.1 encoding: unexpected padding byte");
+        return nullptr;
+    }
+
+    ScopedLocalRef<jbyteArray> out(env,
+                                   env->NewByteArray(static_cast<jsize>(CBS_len(&bitstring_cbs))));
+    if (out.get() == nullptr) {
+        return nullptr;
+    }
+    ScopedByteArrayRW outBytes(env, out.get());
+    if (outBytes.get() == nullptr) {
+        return nullptr;
+    }
+    memcpy(outBytes.get(), CBS_data(&bitstring_cbs), CBS_len(&bitstring_cbs));
+    JNI_TRACE("asn1_read_bitstring_payload(%p) => %p", cbs, out.get());
+    return out.release();
+}
+
 static jboolean NativeCrypto_asn1_read_is_empty(CONSCRYPT_UNUSED JNIEnv* env, jclass,
                                                 jlong cbsRef) {
     CHECK_ERROR_QUEUE_ON_RETURN;
@@ -6833,6 +7649,28 @@ static void NativeCrypto_asn1_write_octetstring(JNIEnv* env, jclass, jlong cbbRe
     }
 }
 
+static void NativeCrypto_asn1_write_bitstring(JNIEnv* env, jclass, jlong cbbRef, jbyteArray data) {
+    CHECK_ERROR_QUEUE_ON_RETURN;
+    CBB* cbb = reinterpret_cast<CBB*>(static_cast<uintptr_t>(cbbRef));
+    JNI_TRACE("asn1_write_bitstring(%p, %p)", cbb, data);
+
+    ScopedByteArrayRO bytes(env, data);
+    if (bytes.get() == nullptr) {
+        JNI_TRACE("asn1_write_bitstring(%p, %p) => using byte array failed", cbb, data);
+        return;
+    }
+
+    std::unique_ptr<CBB> bitstring(new CBB());
+    if (!CBB_add_asn1(cbb, bitstring.get(), CBS_ASN1_BITSTRING) ||
+        !CBB_add_u8(bitstring.get(), 0) ||
+        !CBB_add_bytes(bitstring.get(), reinterpret_cast<const uint8_t*>(bytes.get()),
+                       bytes.size()) ||
+        !CBB_flush(cbb)) {
+        conscrypt::jniutil::throwIOException(env, "Error writing ASN.1 encoding");
+        return;
+    }
+}
+
 static void NativeCrypto_asn1_write_uint64(JNIEnv* env, jclass, jlong cbbRef, jlong data) {
     CHECK_ERROR_QUEUE_ON_RETURN;
     CBB* cbb = reinterpret_cast<CBB*>(static_cast<uintptr_t>(cbbRef));
@@ -6877,6 +7715,25 @@ static void NativeCrypto_asn1_write_oid(JNIEnv* env, jclass, jlong cbbRef, jstri
     }
 
     if (!OBJ_nid2cbb(cbb, nid)) {
+        conscrypt::jniutil::throwIOException(env, "Error writing ASN.1 encoding");
+        return;
+    }
+}
+
+static void NativeCrypto_asn1_write_oid_raw(JNIEnv* env, jclass, jlong cbbRef, jstring oid) {
+    CHECK_ERROR_QUEUE_ON_RETURN;
+    CBB* cbb = reinterpret_cast<CBB*>(static_cast<uintptr_t>(cbbRef));
+    JNI_TRACE("asn1_write_oid_raw(%p)", cbb);
+
+    ScopedUtfChars oid_chars(env, oid);
+    if (oid_chars.c_str() == nullptr) {
+        return;
+    }
+
+    CBB child;
+    if (!CBB_add_asn1(cbb, &child, CBS_ASN1_OBJECT) ||
+        !CBB_add_asn1_oid_from_text(&child, oid_chars.c_str(), strlen(oid_chars.c_str())) ||
+        !CBB_flush(cbb)) {
         conscrypt::jniutil::throwIOException(env, "Error writing ASN.1 encoding");
         return;
     }
@@ -7556,9 +8413,10 @@ static jbooleanArray NativeCrypto_get_X509_ex_kusage(JNIEnv* env, jclass, jlong 
         return nullptr;
     }
 
-    // TODO(https://github.com/google/conscrypt/issues/916): Handle errors and remove
-    // |ERR_clear_error|. Note X509Certificate.getKeyUsage() cannot throw
-    // CertificateParsingException, so this needs to be checked earlier, e.g. in the constructor.
+    // TODO(https://github.com/google/conscrypt/issues/916): Handle errors and
+    // remove |ERR_clear_error|. Note X509Certificate.getKeyUsage() cannot throw
+    // CertificateParsingException, so this needs to be checked earlier, e.g. in
+    // the constructor.
     bssl::UniquePtr<ASN1_BIT_STRING> bitStr(
             static_cast<ASN1_BIT_STRING*>(X509_get_ext_d2i(x509, NID_key_usage, nullptr, nullptr)));
     if (bitStr.get() == nullptr) {
@@ -7622,14 +8480,16 @@ static jint NativeCrypto_get_X509_ex_pathlen(JNIEnv* env, jclass, jlong x509Ref,
         return 0;
     }
 
-    // Use |X509_get_ext_d2i| instead of |X509_get_pathlen| because the latter treats
-    // |EXFLAG_INVALID| as the error case. |EXFLAG_INVALID| is set if any built-in extension is
-    // invalid. For now, we preserve Conscrypt's historical behavior in accepting certificates in
-    // the constructor even if |EXFLAG_INVALID| is set.
+    // Use |X509_get_ext_d2i| instead of |X509_get_pathlen| because the latter
+    // treats |EXFLAG_INVALID| as the error case. |EXFLAG_INVALID| is set if any
+    // built-in extension is invalid. For now, we preserve Conscrypt's historical
+    // behavior in accepting certificates in the constructor even if
+    // |EXFLAG_INVALID| is set.
     //
-    // TODO(https://github.com/google/conscrypt/issues/916): Handle errors and remove
-    // |ERR_clear_error|. Note X509Certificate.getBasicConstraints() cannot throw
-    // CertificateParsingException, so this needs to be checked earlier, e.g. in the constructor.
+    // TODO(https://github.com/google/conscrypt/issues/916): Handle errors and
+    // remove |ERR_clear_error|. Note X509Certificate.getBasicConstraints() cannot
+    // throw CertificateParsingException, so this needs to be checked earlier,
+    // e.g. in the constructor.
     bssl::UniquePtr<BASIC_CONSTRAINTS> basic_constraints(static_cast<BASIC_CONSTRAINTS*>(
             X509_get_ext_d2i(x509, NID_basic_constraints, nullptr, nullptr)));
     if (basic_constraints == nullptr) {
@@ -7645,23 +8505,26 @@ static jint NativeCrypto_get_X509_ex_pathlen(JNIEnv* env, jclass, jlong x509Ref,
 
     if (!basic_constraints->ca) {
         // Path length constraints are only valid for CA certificates.
-        // TODO(https://github.com/google/conscrypt/issues/916): Treat this as an error condition.
+        // TODO(https://github.com/google/conscrypt/issues/916): Treat this as an
+        // error condition.
         JNI_TRACE("get_X509_ex_path(%p) => -1 (not a CA)", x509);
         return -1;
     }
 
     if (basic_constraints->pathlen->type == V_ASN1_NEG_INTEGER) {
         // Path length constraints may not be negative.
-        // TODO(https://github.com/google/conscrypt/issues/916): Treat this as an error condition.
+        // TODO(https://github.com/google/conscrypt/issues/916): Treat this as an
+        // error condition.
         JNI_TRACE("get_X509_ex_path(%p) => -1 (negative)", x509);
         return -1;
     }
 
     long pathlen = ASN1_INTEGER_get(basic_constraints->pathlen);
     if (pathlen == -1 || pathlen > INT_MAX) {
-        // TODO(https://github.com/google/conscrypt/issues/916): Treat this as an error condition.
-        // If the integer overflows, the certificate is effectively unconstrained. Reporting no
-        // constraint is plausible, but Chromium rejects all values above 255.
+        // TODO(https://github.com/google/conscrypt/issues/916): Treat this as an
+        // error condition. If the integer overflows, the certificate is effectively
+        // unconstrained. Reporting no constraint is plausible, but Chromium rejects
+        // all values above 255.
         JNI_TRACE("get_X509_ex_path(%p) => -1 (overflow)", x509);
         return -1;
     }
@@ -7832,181 +8695,6 @@ static void info_callback_LOG(const SSL* s, int where, int ret) {
     }
 }
 
-#ifdef _WIN32
-
-/**
- * Dark magic helper function that checks, for a given SSL session, whether it
- * can SSL_read() or SSL_write() without blocking. Takes into account any
- * concurrent attempts to close the SSLSocket from the Java side. This is
- * needed to get rid of the hangs that occur when thread #1 closes the SSLSocket
- * while thread #2 is sitting in a blocking read or write. The type argument
- * specifies whether we are waiting for readability or writability. It expects
- * to be passed either SSL_ERROR_WANT_READ or SSL_ERROR_WANT_WRITE, since we
- * only need to wait in case one of these problems occurs.
- *
- * @param env
- * @param type Either SSL_ERROR_WANT_READ or SSL_ERROR_WANT_WRITE
- * @param fdObject The FileDescriptor, since appData->fileDescriptor should be NULL
- * @param appData The application data structure with mutex info etc.
- * @param timeout_millis The timeout value for select call, with the special value
- *                0 meaning no timeout at all (wait indefinitely). Note: This is
- *                the Java semantics of the timeout value, not the usual
- *                select() semantics.
- * @return THROWN_EXCEPTION on close socket, 0 on timeout, -1 on error, and 1 on success
- */
-static int sslSelect(JNIEnv* env, int type, jobject fdObject, AppData* appData,
-                     int timeout_millis) {
-    int result = -1;
-
-    NetFd fd(env, fdObject);
-    do {
-        if (fd.isClosed()) {
-            result = THROWN_EXCEPTION;
-            break;
-        }
-
-        WSAEVENT events[2];
-        events[0] = appData->interruptEvent;
-        events[1] = WSACreateEvent();
-        if (events[1] == WSA_INVALID_EVENT) {
-            JNI_TRACE("sslSelect failure in WSACreateEvent: %d", WSAGetLastError());
-            break;
-        }
-
-        if (WSAEventSelect(fd.get(), events[1],
-                           (type == SSL_ERROR_WANT_READ ? FD_READ : FD_WRITE) | FD_CLOSE) ==
-            SOCKET_ERROR) {
-            JNI_TRACE("sslSelect failure in WSAEventSelect: %d", WSAGetLastError());
-            break;
-        }
-
-        JNI_TRACE("sslSelect type=%s fd=%d appData=%p timeout_millis=%d",
-                  (type == SSL_ERROR_WANT_READ) ? "READ" : "WRITE", fd.get(), appData,
-                  timeout_millis);
-
-        int rc = WSAWaitForMultipleEvents(
-                2, events, FALSE, timeout_millis == 0 ? WSA_INFINITE : timeout_millis, FALSE);
-        if (rc == WSA_WAIT_FAILED) {
-            JNI_TRACE("WSAWaitForMultipleEvents failed: %d", WSAGetLastError());
-            result = -1;
-        } else if (rc == WSA_WAIT_TIMEOUT) {
-            result = 0;
-        } else {
-            result = 1;
-        }
-        WSACloseEvent(events[1]);
-    } while (0);
-
-    JNI_TRACE("sslSelect type=%s fd=%d appData=%p timeout_millis=%d => %d",
-              (type == SSL_ERROR_WANT_READ) ? "READ" : "WRITE", fd.get(), appData, timeout_millis,
-              result);
-
-    std::lock_guard<std::mutex> appDataLock(appData->mutex);
-    appData->waitingThreads--;
-
-    return result;
-}
-
-#else   // !defined(_WIN32)
-
-/**
- * Dark magic helper function that checks, for a given SSL session, whether it
- * can SSL_read() or SSL_write() without blocking. Takes into account any
- * concurrent attempts to close the SSLSocket from the Java side. This is
- * needed to get rid of the hangs that occur when thread #1 closes the SSLSocket
- * while thread #2 is sitting in a blocking read or write. The type argument
- * specifies whether we are waiting for readability or writability. It expects
- * to be passed either SSL_ERROR_WANT_READ or SSL_ERROR_WANT_WRITE, since we
- * only need to wait in case one of these problems occurs.
- *
- * @param env
- * @param type Either SSL_ERROR_WANT_READ or SSL_ERROR_WANT_WRITE
- * @param fdObject The FileDescriptor, since appData->fileDescriptor should be nullptr
- * @param appData The application data structure with mutex info etc.
- * @param timeout_millis The timeout value for poll call, with the special value
- *                0 meaning no timeout at all (wait indefinitely). Note: This is
- *                the Java semantics of the timeout value, not the usual
- *                poll() semantics.
- * @return The result of the inner poll() call,
- * THROW_SOCKETEXCEPTION if a SocketException was thrown, -1 on
- * additional errors
- */
-static int sslSelect(JNIEnv* env, int type, jobject fdObject, AppData* appData,
-                     int timeout_millis) {
-    // This loop is an expanded version of the NET_FAILURE_RETRY
-    // macro. It cannot simply be used in this case because poll
-    // cannot be restarted without recreating the pollfd structure.
-    int result;
-    struct pollfd fds[2];
-    do {
-        NetFd fd(env, fdObject);
-        if (fd.isClosed()) {
-            result = THROWN_EXCEPTION;
-            break;
-        }
-        int intFd = fd.get();
-        JNI_TRACE("sslSelect type=%s fd=%d appData=%p timeout_millis=%d",
-                  (type == SSL_ERROR_WANT_READ) ? "READ" : "WRITE", intFd, appData, timeout_millis);
-
-        memset(&fds, 0, sizeof(fds));
-        fds[0].fd = intFd;
-        if (type == SSL_ERROR_WANT_READ) {
-            fds[0].events = POLLIN | POLLPRI;
-        } else {
-            fds[0].events = POLLOUT | POLLPRI;
-        }
-
-        fds[1].fd = appData->fdsEmergency[0];
-        fds[1].events = POLLIN | POLLPRI;
-
-        // Converting from Java semantics to Posix semantics.
-        if (timeout_millis <= 0) {
-            timeout_millis = -1;
-        }
-
-        CompatibilityCloseMonitor monitor(intFd);
-
-        result = poll(fds, sizeof(fds) / sizeof(fds[0]), timeout_millis);
-        JNI_TRACE("sslSelect %s fd=%d appData=%p timeout_millis=%d => %d",
-                  (type == SSL_ERROR_WANT_READ) ? "READ" : "WRITE", fd.get(), appData,
-                  timeout_millis, result);
-        if (result == -1) {
-            if (fd.isClosed()) {
-                result = THROWN_EXCEPTION;
-                break;
-            }
-            if (errno != EINTR) {
-                break;
-            }
-        }
-    } while (result == -1);
-
-    std::lock_guard<std::mutex> appDataLock(appData->mutex);
-
-    if (result > 0) {
-        // We have been woken up by a token in the emergency pipe. We
-        // can't be sure the token is still in the pipe at this point
-        // because it could have already been read by the thread that
-        // originally wrote it if it entered sslSelect and acquired
-        // the mutex before we did. Thus we cannot safely read from
-        // the pipe in a blocking way (so we make the pipe
-        // non-blocking at creation).
-        if (fds[1].revents & POLLIN) {
-            char token;
-            do {
-                CONSCRYPT_UNUSED int n = read(appData->fdsEmergency[0], &token, 1);
-            } while (errno == EINTR);
-        }
-    }
-
-    // Tell the world that there is now one thread less waiting for the
-    // underlying network.
-    appData->waitingThreads--;
-
-    return result;
-}
-#endif  // !defined(_WIN32)
-
 /**
  * Helper function that wakes up a thread blocked in select(), in case there is
  * one. Is being called by sslRead() and sslWrite() as well as by JNI glue
@@ -8059,8 +8747,10 @@ static ssl_verify_result_t cert_verify_callback(SSL* ssl, CONSCRYPT_UNUSED uint8
     const SSL_CIPHER* cipher = SSL_get_pending_cipher(ssl);
     const char* authMethod = SSL_CIPHER_get_kx_name(cipher);
 
-    JNI_TRACE("ssl=%p cert_verify_callback calling verifyCertificateChain authMethod=%s", ssl,
-              authMethod);
+    JNI_TRACE(
+            "ssl=%p cert_verify_callback calling verifyCertificateChain "
+            "authMethod=%s",
+            ssl, authMethod);
     ScopedLocalRef<jstring> authMethodString(env, env->NewStringUTF(authMethod));
     env->CallVoidMethod(sslHandshakeCallbacks, methodID, array.get(), authMethodString.get());
 
@@ -8214,8 +8904,29 @@ static enum ssl_select_cert_result_t select_certificate_cb(const SSL_CLIENT_HELL
     jobject sslHandshakeCallbacks = appData->sslHandshakeCallbacks;
     jmethodID methodID = conscrypt::jniutil::sslHandshakeCallbacks_serverCertificateRequested;
 
+    const uint16_t* sigalgs = nullptr;
+    size_t sigalgs_num = SSL_get0_peer_verify_algorithms(ssl, &sigalgs);
+
+    if (sigalgs_num > static_cast<size_t>(INT_MAX)) {
+        conscrypt::jniutil::throwRuntimeException(env, "Too many signature algorithms");
+        return ssl_select_cert_error;
+    }
+    jintArray signatureAlgs = env->NewIntArray(static_cast<jsize>(sigalgs_num));
+    if (signatureAlgs == nullptr) {
+        return ssl_select_cert_error;
+    }
+    {
+        ScopedIntArrayRW sigAlgsRW(env, signatureAlgs);
+        if (sigAlgsRW.get() == nullptr) {
+            return ssl_select_cert_error;
+        }
+        for (size_t i = 0; i < sigalgs_num; i++) {
+            sigAlgsRW[i] = sigalgs[i];
+        }
+    }
+
     JNI_TRACE("ssl=%p select_certificate_cb calling serverCertificateRequested", ssl);
-    env->CallVoidMethod(sslHandshakeCallbacks, methodID);
+    env->CallVoidMethod(sslHandshakeCallbacks, methodID, signatureAlgs);
 
     if (env->ExceptionCheck()) {
         JNI_TRACE("ssl=%p select_certificate_cb exception", ssl);
@@ -8373,8 +9084,8 @@ static int new_session_callback(SSL* ssl, SSL_SESSION* session) {
     }
     JNI_TRACE("ssl=%p new_session_callback completed", ssl);
 
-    // Always returning 0 (not taking ownership). The Java code is responsible for incrementing
-    // the reference count.
+    // Always returning 0 (not taking ownership). The Java code is responsible for
+    // incrementing the reference count.
     return 0;
 }
 
@@ -8382,8 +9093,8 @@ static SSL_SESSION* server_session_requested_callback(SSL* ssl, const uint8_t* i
                                                       int* out_copy) {
     JNI_TRACE("ssl=%p server_session_requested_callback", ssl);
 
-    // Always set to out_copy to zero. The Java callback will be responsible for incrementing
-    // the reference count (and any required synchronization).
+    // Always set to out_copy to zero. The Java callback will be responsible for
+    // incrementing the reference count (and any required synchronization).
     *out_copy = 0;
 
     AppData* appData = toAppData(ssl);
@@ -8483,7 +9194,8 @@ static jlong NativeCrypto_SSL_CTX_new(JNIEnv* env, jclass) {
             SSL_OP_ALL
                     // We also disable session tickets for better compatibility b/2682876
                     | SSL_OP_NO_TICKET
-                    // We also disable compression for better compatibility b/2710492 b/2710497
+                    // We also disable compression for better compatibility b/2710492
+                    // b/2710497
                     | SSL_OP_NO_COMPRESSION
                     // Generate a fresh ECDH keypair for each key exchange.
                     | SSL_OP_SINGLE_ECDH_USE);
@@ -8508,10 +9220,9 @@ static jlong NativeCrypto_SSL_CTX_new(JNIEnv* env, jclass) {
     // Enable False Start.
     mode |= SSL_MODE_ENABLE_FALSE_START;
 
-    // We need to enable SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER as the memory address may change
-    // between
-    // calls to wrap(...).
-    // See https://github.com/netty/netty-tcnative/issues/100
+    // We need to enable SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER as the memory address
+    // may change between calls to wrap(...). See
+    // https://github.com/netty/netty-tcnative/issues/100
     mode |= SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER;
 
     SSL_CTX_set_mode(sslCtx.get(), mode);
@@ -8562,8 +9273,10 @@ static void NativeCrypto_SSL_CTX_set_session_id_context(JNIEnv* env, jclass, jlo
 
     ScopedByteArrayRO buf(env, sid_ctx);
     if (buf.get() == nullptr) {
-        JNI_TRACE("ssl_ctx=%p NativeCrypto_SSL_CTX_set_session_id_context => threw exception",
-                  ssl_ctx);
+        JNI_TRACE(
+                "ssl_ctx=%p NativeCrypto_SSL_CTX_set_session_id_context => threw "
+                "exception",
+                ssl_ctx);
         return;
     }
 
@@ -8633,103 +9346,16 @@ static jlong NativeCrypto_SSL_new(JNIEnv* env, jclass, jlong ssl_ctx_address,
     return (jlong)ssl.release();
 }
 
-static void NativeCrypto_SSL_enable_tls_channel_id(JNIEnv* env, jclass, jlong ssl_address,
-                                                   CONSCRYPT_UNUSED jobject ssl_holder) {
-    CHECK_ERROR_QUEUE_ON_RETURN;
-    SSL* ssl = to_SSL(env, ssl_address, true);
-    JNI_TRACE("ssl=%p NativeCrypto_SSL_enable_tls_channel_id", ssl);
-    if (ssl == nullptr) {
-        return;
-    }
-
-    // NOLINTNEXTLINE(runtime/int)
-    long ret = SSL_enable_tls_channel_id(ssl);
-    if (ret != 1L) {
-        CONSCRYPT_LOG_ERROR("%s", ERR_error_string(ERR_peek_error(), nullptr));
-        conscrypt::jniutil::throwSSLExceptionWithSslErrors(env, ssl, SSL_ERROR_NONE,
-                                                           "Error enabling Channel ID");
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_enable_tls_channel_id => error", ssl);
-        return;
-    }
-}
-
-static jbyteArray NativeCrypto_SSL_get_tls_channel_id(JNIEnv* env, jclass, jlong ssl_address,
-                                                      CONSCRYPT_UNUSED jobject ssl_holder) {
-    CHECK_ERROR_QUEUE_ON_RETURN;
-    SSL* ssl = to_SSL(env, ssl_address, true);
-    JNI_TRACE("ssl=%p NativeCrypto_SSL_get_tls_channel_id", ssl);
-    if (ssl == nullptr) {
-        return nullptr;
-    }
-
-    // Channel ID is 64 bytes long. Unfortunately, OpenSSL doesn't declare this length
-    // as a constant anywhere.
-    jbyteArray javaBytes = env->NewByteArray(64);
-    ScopedByteArrayRW bytes(env, javaBytes);
-    if (bytes.get() == nullptr) {
-        JNI_TRACE("NativeCrypto_SSL_get_tls_channel_id(%p) => null", ssl);
-        return nullptr;
-    }
-
-    unsigned char* tmp = reinterpret_cast<unsigned char*>(bytes.get());
-    // Unfortunately, the SSL_get_tls_channel_id method below always returns 64 (upon success)
-    // regardless of the number of bytes copied into the output buffer "tmp". Thus, the correctness
-    // of this code currently relies on the "tmp" buffer being exactly 64 bytes long.
-    size_t ret = SSL_get_tls_channel_id(ssl, tmp, 64);
-    if (ret == 0) {
-        // Channel ID either not set or did not verify
-        JNI_TRACE("NativeCrypto_SSL_get_tls_channel_id(%p) => not available", ssl);
-        return nullptr;
-    } else if (ret != 64) {
-        CONSCRYPT_LOG_ERROR("%s", ERR_error_string(ERR_peek_error(), nullptr));
-        conscrypt::jniutil::throwSSLExceptionWithSslErrors(env, ssl, SSL_ERROR_NONE,
-                                                           "Error getting Channel ID");
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_get_tls_channel_id => error, returned %zd", ssl, ret);
-        return nullptr;
-    }
-
-    JNI_TRACE("ssl=%p NativeCrypto_SSL_get_tls_channel_id() => %p", ssl, javaBytes);
-    return javaBytes;
-}
-
-static void NativeCrypto_SSL_set1_tls_channel_id(JNIEnv* env, jclass, jlong ssl_address,
-                                                 CONSCRYPT_UNUSED jobject ssl_holder,
-                                                 jobject pkeyRef) {
-    CHECK_ERROR_QUEUE_ON_RETURN;
-    SSL* ssl = to_SSL(env, ssl_address, true);
-    JNI_TRACE("ssl=%p SSL_set1_tls_channel_id privatekey=%p", ssl, pkeyRef);
-    if (ssl == nullptr) {
-        return;
-    }
-
-    EVP_PKEY* pkey = fromContextObject<EVP_PKEY>(env, pkeyRef);
-    if (pkey == nullptr) {
-        JNI_TRACE("ssl=%p SSL_set1_tls_channel_id => pkey == null", ssl);
-        return;
-    }
-
-    // NOLINTNEXTLINE(runtime/int)
-    long ret = SSL_set1_tls_channel_id(ssl, pkey);
-
-    if (ret != 1L) {
-        CONSCRYPT_LOG_ERROR("%s", ERR_error_string(ERR_peek_error(), nullptr));
-        conscrypt::jniutil::throwSSLExceptionWithSslErrors(
-                env, ssl, SSL_ERROR_NONE, "Error setting private key for Channel ID");
-        JNI_TRACE("ssl=%p SSL_set1_tls_channel_id => error", ssl);
-        return;
-    }
-
-    JNI_TRACE("ssl=%p SSL_set1_tls_channel_id => ok", ssl);
-}
-
 static void NativeCrypto_setLocalCertsAndPrivateKey(JNIEnv* env, jclass, jlong ssl_address,
                                                     CONSCRYPT_UNUSED jobject ssl_holder,
                                                     jobjectArray encodedCertificatesJava,
                                                     jobject pkeyRef) {
     CHECK_ERROR_QUEUE_ON_RETURN;
     SSL* ssl = to_SSL(env, ssl_address, true);
-    JNI_TRACE("ssl=%p NativeCrypto_SSL_set_chain_and_key certificates=%p, privateKey=%p", ssl,
-              encodedCertificatesJava, pkeyRef);
+    JNI_TRACE(
+            "ssl=%p NativeCrypto_SSL_set_chain_and_key certificates=%p, "
+            "privateKey=%p",
+            ssl, encodedCertificatesJava, pkeyRef);
     if (ssl == nullptr) {
         return;
     }
@@ -8901,11 +9527,14 @@ static jint NativeCrypto_SSL_set_protocol_versions(JNIEnv* env, jclass, jlong ss
     int result = 1;
     if (!min_result || !max_result) {
         result = 0;
-        // The only possible error is an invalid version, so we don't need the details.
+        // The only possible error is an invalid version, so we don't need the
+        // details.
         ERR_clear_error();
     }
-    JNI_TRACE("ssl=%p NativeCrypto_SSL_set_protocol_versions => (min: %d, max: %d) == %d", ssl,
-              min_result, max_result, result);
+    JNI_TRACE(
+            "ssl=%p NativeCrypto_SSL_set_protocol_versions => (min: %d, max: %d) == "
+            "%d",
+            ssl, min_result, max_result, result);
     return result;
 }
 
@@ -8953,7 +9582,8 @@ static jbyteArray NativeCrypto_SSL_get_signed_cert_timestamp_list(
 }
 
 /*
- * public static native void SSL_set_signed_cert_timestamp_list(long ssl, byte[] response);
+ * public static native void SSL_set_signed_cert_timestamp_list(long ssl, byte[]
+ * response);
  */
 static void NativeCrypto_SSL_set_signed_cert_timestamp_list(JNIEnv* env, jclass, jlong ssl_address,
                                                             CONSCRYPT_UNUSED jobject ssl_holder,
@@ -8967,7 +9597,10 @@ static void NativeCrypto_SSL_set_signed_cert_timestamp_list(JNIEnv* env, jclass,
 
     ScopedByteArrayRO listBytes(env, list);
     if (listBytes.get() == nullptr) {
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_set_signed_cert_timestamp_list => list == null", ssl);
+        JNI_TRACE(
+                "ssl=%p NativeCrypto_SSL_set_signed_cert_timestamp_list => list == "
+                "null",
+                ssl);
         return;
     }
 
@@ -9055,10 +9688,10 @@ static void NativeCrypto_SSL_set_ocsp_response(JNIEnv* env, jclass, jlong ssl_ad
     }
 }
 
-// All verify_data values are currently 12 bytes long, but cipher suites are allowed
-// to customize the length of their verify_data (with a default of 12 bytes).  We accept
-// up to 16 bytes so that we can check that the results are actually 12 bytes long in
-// tests and update this value if necessary.
+// All verify_data values are currently 12 bytes long, but cipher suites are
+// allowed to customize the length of their verify_data (with a default of 12
+// bytes).  We accept up to 16 bytes so that we can check that the results are
+// actually 12 bytes long in tests and update this value if necessary.
 const size_t MAX_TLS_UNIQUE_LENGTH = 16;
 
 static jbyteArray NativeCrypto_SSL_get_tls_unique(JNIEnv* env, jclass, jlong ssl_address,
@@ -9104,7 +9737,10 @@ static jbyteArray NativeCrypto_SSL_export_keying_material(JNIEnv* env, jclass, j
     }
     ScopedByteArrayRO labelBytes(env, label);
     if (labelBytes.get() == nullptr) {
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_export_keying_material label == null => exception", ssl);
+        JNI_TRACE(
+                "ssl=%p NativeCrypto_SSL_export_keying_material label == null => "
+                "exception",
+                ssl);
         return nullptr;
     }
     std::unique_ptr<uint8_t[]> out(new uint8_t[num_bytes]);
@@ -9116,8 +9752,10 @@ static jbyteArray NativeCrypto_SSL_export_keying_material(JNIEnv* env, jclass, j
     } else {
         ScopedByteArrayRO contextBytes(env, context);
         if (contextBytes.get() == nullptr) {
-            JNI_TRACE("ssl=%p NativeCrypto_SSL_export_keying_material context == null => exception",
-                      ssl);
+            JNI_TRACE(
+                    "ssl=%p NativeCrypto_SSL_export_keying_material context == null => "
+                    "exception",
+                    ssl);
             return nullptr;
         }
         ret = SSL_export_keying_material(
@@ -9134,7 +9772,10 @@ static jbyteArray NativeCrypto_SSL_export_keying_material(JNIEnv* env, jclass, j
     jbyteArray result = env->NewByteArray(static_cast<jsize>(num_bytes));
     if (result == nullptr) {
         conscrypt::jniutil::throwSSLExceptionStr(env, "Could not create result array");
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_export_keying_material => could not create array", ssl);
+        JNI_TRACE(
+                "ssl=%p NativeCrypto_SSL_export_keying_material => could not create "
+                "array",
+                ssl);
         return nullptr;
     }
     const jbyte* src = reinterpret_cast<jbyte*>(out.get());
@@ -9251,7 +9892,10 @@ static void NativeCrypto_SSL_set_cipher_lists(JNIEnv* env, jclass, jlong ssl_add
         SSL_set_cipher_list(ssl, "");
         ERR_clear_error();
         if (sk_SSL_CIPHER_num(SSL_get_ciphers(ssl)) != 0) {
-            JNI_TRACE("ssl=%p NativeCrypto_SSL_set_cipher_lists cipherSuites=empty => error", ssl);
+            JNI_TRACE(
+                    "ssl=%p NativeCrypto_SSL_set_cipher_lists cipherSuites=empty => "
+                    "error",
+                    ssl);
             conscrypt::jniutil::throwRuntimeException(
                     env, "SSL_set_cipher_list did not update ciphers!");
             ERR_clear_error();
@@ -9405,8 +10049,10 @@ static void NativeCrypto_SSL_set_session_creation_enabled(JNIEnv* env, jclass, j
                                                           jboolean creation_enabled) {
     CHECK_ERROR_QUEUE_ON_RETURN;
     SSL* ssl = to_SSL(env, ssl_address, true);
-    JNI_TRACE("ssl=%p NativeCrypto_SSL_set_session_creation_enabled creation_enabled=%d", ssl,
-              creation_enabled);
+    JNI_TRACE(
+            "ssl=%p NativeCrypto_SSL_set_session_creation_enabled "
+            "creation_enabled=%d",
+            ssl, creation_enabled);
     if (ssl == nullptr) {
         return;
     }
@@ -9485,8 +10131,8 @@ static jstring NativeCrypto_SSL_get_servername(JNIEnv* env, jclass, jlong ssl_ad
 }
 
 /**
- * Selects the ALPN protocol to use. The list of protocols in "primary" is considered the order
- * which should take precedence.
+ * Selects the ALPN protocol to use. The list of protocols in "primary" is
+ * considered the order which should take precedence.
  */
 static int selectApplicationProtocol(SSL* ssl, unsigned char** out, unsigned char* outLength,
                                      const unsigned char* primary, const unsigned int primaryLength,
@@ -9635,6 +10281,7 @@ static void NativeCrypto_setApplicationProtocols(JNIEnv* env, jclass, jlong ssl_
             if (ret != 0) {
                 conscrypt::jniutil::throwSSLExceptionStr(env,
                                                          "Unable to set ALPN protocols for client");
+                ERR_clear_error();
                 JNI_TRACE("ssl=%p NativeCrypto_setApplicationProtocols => exception", ssl);
                 return;
             }
@@ -9672,171 +10319,6 @@ static void NativeCrypto_setHasApplicationProtocolSelector(JNIEnv* env, jclass, 
     if (hasSelector) {
         SSL_CTX_set_alpn_select_cb(SSL_get_SSL_CTX(ssl), alpn_select_callback, nullptr);
     }
-}
-
-/**
- * Perform SSL handshake
- */
-static void NativeCrypto_SSL_do_handshake(JNIEnv* env, jclass, jlong ssl_address,
-                                          CONSCRYPT_UNUSED jobject ssl_holder, jobject fdObject,
-                                          jobject shc, jint timeout_millis) {
-    CHECK_ERROR_QUEUE_ON_RETURN;
-    SSL* ssl = to_SSL(env, ssl_address, true);
-    JNI_TRACE("ssl=%p NativeCrypto_SSL_do_handshake fd=%p shc=%p timeout_millis=%d", ssl, fdObject,
-              shc, timeout_millis);
-    if (ssl == nullptr) {
-        return;
-    }
-    if (fdObject == nullptr) {
-        conscrypt::jniutil::throwNullPointerException(env, "fd == null");
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_do_handshake fd == null => exception", ssl);
-        return;
-    }
-    if (shc == nullptr) {
-        conscrypt::jniutil::throwNullPointerException(env, "sslHandshakeCallbacks == null");
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_do_handshake sslHandshakeCallbacks == null => exception",
-                  ssl);
-        return;
-    }
-
-    NetFd fd(env, fdObject);
-    if (fd.isClosed()) {
-        // SocketException thrown by NetFd.isClosed
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_do_handshake fd.isClosed() => exception", ssl);
-        return;
-    }
-
-    int ret = SSL_set_fd(ssl, fd.get());
-    JNI_TRACE("ssl=%p NativeCrypto_SSL_do_handshake s=%d", ssl, fd.get());
-
-    if (ret != 1) {
-        conscrypt::jniutil::throwSSLExceptionWithSslErrors(env, ssl, SSL_ERROR_NONE,
-                                                           "Error setting the file descriptor");
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_do_handshake SSL_set_fd => exception", ssl);
-        return;
-    }
-
-    /*
-     * Make socket non-blocking, so SSL_connect SSL_read() and SSL_write() don't hang
-     * forever and we can use select() to find out if the socket is ready.
-     */
-    if (!conscrypt::netutil::setBlocking(fd.get(), false)) {
-        conscrypt::jniutil::throwSSLExceptionStr(env, "Unable to make socket non blocking");
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_do_handshake setBlocking => exception", ssl);
-        return;
-    }
-
-    AppData* appData = toAppData(ssl);
-    if (appData == nullptr) {
-        conscrypt::jniutil::throwSSLExceptionStr(env, "Unable to retrieve application data");
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_do_handshake appData => exception", ssl);
-        return;
-    }
-
-    ret = 0;
-    SslError sslError;
-    while (appData->aliveAndKicking) {
-        errno = 0;
-
-        if (!appData->setCallbackState(env, shc, fdObject)) {
-            // SocketException thrown by NetFd.isClosed
-            JNI_TRACE("ssl=%p NativeCrypto_SSL_do_handshake setCallbackState => exception", ssl);
-            return;
-        }
-        ret = SSL_do_handshake(ssl);
-        appData->clearCallbackState();
-        // cert_verify_callback threw exception
-        if (env->ExceptionCheck()) {
-            ERR_clear_error();
-            JNI_TRACE("ssl=%p NativeCrypto_SSL_do_handshake exception => exception", ssl);
-            return;
-        }
-        // success case
-        if (ret == 1) {
-            break;
-        }
-        // retry case
-        if (errno == EINTR) {
-            continue;
-        }
-        // error case
-        sslError.reset(ssl, ret);
-        JNI_TRACE(
-                "ssl=%p NativeCrypto_SSL_do_handshake ret=%d errno=%d sslError=%d "
-                "timeout_millis=%d",
-                ssl, ret, errno, sslError.get(), timeout_millis);
-
-        /*
-         * If SSL_do_handshake doesn't succeed due to the socket being
-         * either unreadable or unwritable, we use sslSelect to
-         * wait for it to become ready. If that doesn't happen
-         * before the specified timeout or an error occurs, we
-         * cancel the handshake. Otherwise we try the SSL_connect
-         * again.
-         */
-        if (sslError.get() == SSL_ERROR_WANT_READ || sslError.get() == SSL_ERROR_WANT_WRITE) {
-            appData->waitingThreads++;
-            int selectResult = sslSelect(env, sslError.get(), fdObject, appData, timeout_millis);
-
-            if (selectResult == THROWN_EXCEPTION) {
-                // SocketException thrown by NetFd.isClosed
-                JNI_TRACE("ssl=%p NativeCrypto_SSL_do_handshake sslSelect => exception", ssl);
-                return;
-            }
-            if (selectResult == -1) {
-                conscrypt::jniutil::throwSSLExceptionWithSslErrors(
-                        env, ssl, SSL_ERROR_SYSCALL, "handshake error",
-                        conscrypt::jniutil::throwSSLHandshakeExceptionStr);
-                JNI_TRACE("ssl=%p NativeCrypto_SSL_do_handshake selectResult == -1 => exception",
-                          ssl);
-                return;
-            }
-            if (selectResult == 0) {
-                conscrypt::jniutil::throwSocketTimeoutException(env, "SSL handshake timed out");
-                ERR_clear_error();
-                JNI_TRACE("ssl=%p NativeCrypto_SSL_do_handshake selectResult == 0 => exception",
-                          ssl);
-                return;
-            }
-        } else {
-            // CONSCRYPT_LOG_ERROR("Unknown error %d during handshake", error);
-            break;
-        }
-    }
-
-    // clean error. See SSL_do_handshake(3SSL) man page.
-    if (ret == 0) {
-        /*
-         * The other side closed the socket before the handshake could be
-         * completed, but everything is within the bounds of the TLS protocol.
-         * We still might want to find out the real reason of the failure.
-         */
-        if (sslError.get() == SSL_ERROR_NONE ||
-            (sslError.get() == SSL_ERROR_SYSCALL && errno == 0) ||
-            (sslError.get() == SSL_ERROR_ZERO_RETURN)) {
-            conscrypt::jniutil::throwSSLHandshakeExceptionStr(env, "Connection closed by peer");
-        } else {
-            conscrypt::jniutil::throwSSLExceptionWithSslErrors(
-                    env, ssl, sslError.release(), "SSL handshake terminated",
-                    conscrypt::jniutil::throwSSLHandshakeExceptionStr);
-        }
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_do_handshake clean error => exception", ssl);
-        return;
-    }
-
-    // unclean error. See SSL_do_handshake(3SSL) man page.
-    if (ret < 0) {
-        /*
-         * Translate the error and throw exception. We are sure it is an error
-         * at this point.
-         */
-        conscrypt::jniutil::throwSSLExceptionWithSslErrors(
-                env, ssl, sslError.release(), "SSL handshake aborted",
-                conscrypt::jniutil::throwSSLHandshakeExceptionStr);
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_do_handshake unclean error => exception", ssl);
-        return;
-    }
-    JNI_TRACE("ssl=%p NativeCrypto_SSL_do_handshake => success", ssl);
 }
 
 static jstring NativeCrypto_SSL_get_current_cipher(JNIEnv* env, jclass, jlong ssl_address,
@@ -9940,513 +10422,6 @@ static jobjectArray NativeCrypto_SSL_get0_peer_certificates(JNIEnv* env, jclass,
     return array.release();
 }
 
-static int sslRead(JNIEnv* env, SSL* ssl, jobject fdObject, jobject shc, char* buf, jint len,
-                   SslError* sslError, int read_timeout_millis) {
-    JNI_TRACE("ssl=%p sslRead buf=%p len=%d", ssl, buf, len);
-
-    if (len == 0) {
-        // Don't bother doing anything in this case.
-        return 0;
-    }
-
-    BIO* rbio = SSL_get_rbio(ssl);
-    BIO* wbio = SSL_get_wbio(ssl);
-
-    AppData* appData = toAppData(ssl);
-    JNI_TRACE("ssl=%p sslRead appData=%p", ssl, appData);
-    if (appData == nullptr) {
-        return THROW_SSLEXCEPTION;
-    }
-
-    while (appData->aliveAndKicking) {
-        errno = 0;
-
-        std::unique_lock<std::mutex> appDataLock(appData->mutex);
-
-        if (!SSL_is_init_finished(ssl) && !SSL_in_false_start(ssl) &&
-            !SSL_renegotiate_pending(ssl)) {
-            JNI_TRACE("ssl=%p sslRead => init is not finished (state: %s)", ssl,
-                      SSL_state_string_long(ssl));
-            return THROW_SSLEXCEPTION;
-        }
-
-        size_t bytesMoved = BIO_number_read(rbio) + BIO_number_written(wbio);
-
-        if (!appData->setCallbackState(env, shc, fdObject)) {
-            return THROWN_EXCEPTION;
-        }
-        int result = SSL_read(ssl, buf, len);
-        appData->clearCallbackState();
-        // callbacks can happen if server requests renegotiation
-        if (env->ExceptionCheck()) {
-            JNI_TRACE("ssl=%p sslRead => THROWN_EXCEPTION", ssl);
-            return THROWN_EXCEPTION;
-        }
-        sslError->reset(ssl, result);
-
-        JNI_TRACE("ssl=%p sslRead SSL_read result=%d sslError=%d", ssl, result, sslError->get());
-        if (conscrypt::trace::kWithJniTraceData) {
-            for (size_t i = 0; result > 0 && i < static_cast<size_t>(result);
-                 i += conscrypt::trace::kWithJniTraceDataChunkSize) {
-                size_t n = result - i;
-                if (n > conscrypt::trace::kWithJniTraceDataChunkSize) {
-                    n = conscrypt::trace::kWithJniTraceDataChunkSize;
-                }
-                JNI_TRACE("ssl=%p sslRead data: %zu:\n%.*s", ssl, n, (int)n, buf + i);
-            }
-        }
-
-        // If we have been successful in moving data around, check whether it
-        // might make sense to wake up other blocked threads, so they can give
-        // it a try, too.
-        if (BIO_number_read(rbio) + BIO_number_written(wbio) != bytesMoved &&
-            appData->waitingThreads > 0) {
-            sslNotify(appData);
-        }
-
-        // If we are blocked by the underlying socket, tell the world that
-        // there will be one more waiting thread now.
-        if (sslError->get() == SSL_ERROR_WANT_READ || sslError->get() == SSL_ERROR_WANT_WRITE) {
-            appData->waitingThreads++;
-        }
-
-        appDataLock.unlock();
-
-        switch (sslError->get()) {
-            // Successfully read at least one byte.
-            case SSL_ERROR_NONE: {
-                return result;
-            }
-
-            // Read zero bytes. End of stream reached.
-            case SSL_ERROR_ZERO_RETURN: {
-                return -1;
-            }
-
-            // Need to wait for availability of underlying layer, then retry.
-            case SSL_ERROR_WANT_READ:
-            case SSL_ERROR_WANT_WRITE: {
-                int selectResult =
-                        sslSelect(env, sslError->get(), fdObject, appData, read_timeout_millis);
-                if (selectResult == THROWN_EXCEPTION) {
-                    return THROWN_EXCEPTION;
-                }
-                if (selectResult == -1) {
-                    return THROW_SSLEXCEPTION;
-                }
-                if (selectResult == 0) {
-                    return THROW_SOCKETTIMEOUTEXCEPTION;
-                }
-
-                break;
-            }
-
-            // A problem occurred during a system call, but this is not
-            // necessarily an error.
-            case SSL_ERROR_SYSCALL: {
-                // Connection closed without proper shutdown. Tell caller we
-                // have reached end-of-stream.
-                if (result == 0) {
-                    return -1;
-                }
-
-                // System call has been interrupted. Simply retry.
-                if (errno == EINTR) {
-                    break;
-                }
-
-                // Note that for all other system call errors we fall through
-                // to the default case, which results in an Exception.
-                FALLTHROUGH_INTENDED;
-            }
-
-            // Everything else is basically an error.
-            default: {
-                return THROW_SSLEXCEPTION;
-            }
-        }
-    }
-
-    return -1;
-}
-
-/**
- * OpenSSL read function (2): read into buffer at offset n chunks.
- * Returns the number of bytes read (success) or value <= 0 (failure).
- */
-static jint NativeCrypto_SSL_read(JNIEnv* env, jclass, jlong ssl_address,
-                                  CONSCRYPT_UNUSED jobject ssl_holder, jobject fdObject,
-                                  jobject shc, jbyteArray b, jint offset, jint len,
-                                  jint read_timeout_millis) {
-    CHECK_ERROR_QUEUE_ON_RETURN;
-    SSL* ssl = to_SSL(env, ssl_address, true);
-    JNI_TRACE(
-            "ssl=%p NativeCrypto_SSL_read fd=%p shc=%p b=%p offset=%d len=%d "
-            "read_timeout_millis=%d",
-            ssl, fdObject, shc, b, offset, len, read_timeout_millis);
-    if (ssl == nullptr) {
-        return 0;
-    }
-    if (fdObject == nullptr) {
-        conscrypt::jniutil::throwNullPointerException(env, "fd == null");
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_read => fd == null", ssl);
-        return 0;
-    }
-    if (shc == nullptr) {
-        conscrypt::jniutil::throwNullPointerException(env, "sslHandshakeCallbacks == null");
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_read => sslHandshakeCallbacks == null", ssl);
-        return 0;
-    }
-    if (b == nullptr) {
-        conscrypt::jniutil::throwNullPointerException(env, "b == null");
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_read => b == null", ssl);
-        return 0;
-    }
-
-    size_t array_size = static_cast<size_t>(env->GetArrayLength(b));
-    if (ARRAY_CHUNK_INVALID(array_size, offset, len)) {
-        conscrypt::jniutil::throwException(env, "java/lang/ArrayIndexOutOfBoundsException", "b");
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_read => ArrayIndexOutOfBoundsException", ssl);
-        return 0;
-    }
-
-    SslError sslError;
-    int ret;
-    if (conscrypt::jniutil::isGetByteArrayElementsLikelyToReturnACopy(array_size)) {
-        if (len <= 1024) {
-            // Allocate small buffers on the stack for performance.
-            jbyte buf[1024];
-            ret = sslRead(env, ssl, fdObject, shc, reinterpret_cast<char*>(&buf[0]), len, &sslError,
-                          read_timeout_millis);
-            if (ret > 0) {
-                // Don't bother applying changes if issues were encountered.
-                env->SetByteArrayRegion(b, offset, ret, &buf[0]);
-            }
-        } else {
-            // Allocate larger buffers on the heap.
-            // ARRAY_CHUNK_INVALID above ensures that len >= 0.
-            jint remaining = len;
-            jint buf_size = (remaining >= 65536) ? 65536 : remaining;
-            std::unique_ptr<jbyte[]> buf(new jbyte[static_cast<unsigned int>(buf_size)]);
-            // TODO(flooey): Use new(std::nothrow).
-            if (buf.get() == nullptr) {
-                conscrypt::jniutil::throwOutOfMemory(env, "Unable to allocate chunk buffer");
-                return 0;
-            }
-            // TODO(flooey): Fix cumulative read timeout? The effective timeout is the multiplied
-            // by the number of internal calls to sslRead() below.
-            ret = 0;
-            while (remaining > 0) {
-                jint temp_ret;
-                jint chunk_size = (remaining >= buf_size) ? buf_size : remaining;
-                temp_ret = sslRead(env, ssl, fdObject, shc, reinterpret_cast<char*>(buf.get()),
-                                   chunk_size, &sslError, read_timeout_millis);
-                if (temp_ret < 0) {
-                    if (ret > 0) {
-                        // We've already read some bytes; attempt to preserve them if this is an
-                        // "expected" error.
-                        if (temp_ret == -1) {
-                            // EOF
-                            break;
-                        } else if (temp_ret == THROWN_EXCEPTION) {
-                            // FD closed. Subsequent calls to sslRead should reproduce the
-                            // exception.
-                            env->ExceptionClear();
-                            break;
-                        }
-                    }
-                    // An error was encountered. Handle below.
-                    ret = temp_ret;
-                    break;
-                }
-                env->SetByteArrayRegion(b, offset, temp_ret, buf.get());
-                if (env->ExceptionCheck()) {
-                    // Error committing changes to JVM.
-                    return -1;
-                }
-                // Accumulate bytes read.
-                ret += temp_ret;
-                offset += temp_ret;
-                remaining -= temp_ret;
-                if (temp_ret < chunk_size) {
-                    // sslRead isn't able to fulfill our request right now.
-                    break;
-                }
-            }
-        }
-    } else {
-        ScopedByteArrayRW bytes(env, b);
-        if (bytes.get() == nullptr) {
-            JNI_TRACE("ssl=%p NativeCrypto_SSL_read => threw exception", ssl);
-            return 0;
-        }
-
-        ret = sslRead(env, ssl, fdObject, shc, reinterpret_cast<char*>(bytes.get() + offset), len,
-                      &sslError, read_timeout_millis);
-    }
-
-    int result;
-    switch (ret) {
-        case THROW_SSLEXCEPTION:
-            // See sslRead() regarding improper failure to handle normal cases.
-            conscrypt::jniutil::throwSSLExceptionWithSslErrors(env, ssl, sslError.release(),
-                                                               "Read error");
-            result = -1;
-            break;
-        case THROW_SOCKETTIMEOUTEXCEPTION:
-            conscrypt::jniutil::throwSocketTimeoutException(env, "Read timed out");
-            result = -1;
-            break;
-        case THROWN_EXCEPTION:
-            // SocketException thrown by NetFd.isClosed
-            // or RuntimeException thrown by callback
-            result = -1;
-            break;
-        default:
-            result = ret;
-            break;
-    }
-
-    JNI_TRACE("ssl=%p NativeCrypto_SSL_read => %d", ssl, result);
-    return result;
-}
-
-static int sslWrite(JNIEnv* env, SSL* ssl, jobject fdObject, jobject shc, const char* buf, jint len,
-                    SslError* sslError, int write_timeout_millis) {
-    JNI_TRACE("ssl=%p sslWrite buf=%p len=%d write_timeout_millis=%d", ssl, buf, len,
-              write_timeout_millis);
-
-    if (len == 0) {
-        // Don't bother doing anything in this case.
-        return 0;
-    }
-
-    BIO* rbio = SSL_get_rbio(ssl);
-    BIO* wbio = SSL_get_wbio(ssl);
-
-    AppData* appData = toAppData(ssl);
-    JNI_TRACE("ssl=%p sslWrite appData=%p", ssl, appData);
-    if (appData == nullptr) {
-        return THROW_SSLEXCEPTION;
-    }
-
-    int count = len;
-
-    while (appData->aliveAndKicking && len > 0) {
-        errno = 0;
-
-        std::unique_lock<std::mutex> appDataLock(appData->mutex);
-
-        if (!SSL_is_init_finished(ssl) && !SSL_in_false_start(ssl) &&
-            !SSL_renegotiate_pending(ssl)) {
-            JNI_TRACE("ssl=%p sslWrite => init is not finished (state: %s)", ssl,
-                      SSL_state_string_long(ssl));
-            return THROW_SSLEXCEPTION;
-        }
-
-        size_t bytesMoved = BIO_number_read(rbio) + BIO_number_written(wbio);
-
-        if (!appData->setCallbackState(env, shc, fdObject)) {
-            return THROWN_EXCEPTION;
-        }
-        JNI_TRACE("ssl=%p sslWrite SSL_write len=%d", ssl, len);
-        int result = SSL_write(ssl, buf, len);
-        appData->clearCallbackState();
-        // callbacks can happen if server requests renegotiation
-        if (env->ExceptionCheck()) {
-            JNI_TRACE("ssl=%p sslWrite exception => THROWN_EXCEPTION", ssl);
-            return THROWN_EXCEPTION;
-        }
-        sslError->reset(ssl, result);
-
-        JNI_TRACE("ssl=%p sslWrite SSL_write result=%d sslError=%d", ssl, result, sslError->get());
-        if (conscrypt::trace::kWithJniTraceData) {
-            for (size_t i = 0; result > 0 && i < static_cast<size_t>(result);
-                 i += conscrypt::trace::kWithJniTraceDataChunkSize) {
-                size_t n = result - i;
-                if (n > conscrypt::trace::kWithJniTraceDataChunkSize) {
-                    n = conscrypt::trace::kWithJniTraceDataChunkSize;
-                }
-                JNI_TRACE("ssl=%p sslWrite data: %zu:\n%.*s", ssl, n, (int)n, buf + i);
-            }
-        }
-
-        // If we have been successful in moving data around, check whether it
-        // might make sense to wake up other blocked threads, so they can give
-        // it a try, too.
-        if (BIO_number_read(rbio) + BIO_number_written(wbio) != bytesMoved &&
-            appData->waitingThreads > 0) {
-            sslNotify(appData);
-        }
-
-        // If we are blocked by the underlying socket, tell the world that
-        // there will be one more waiting thread now.
-        if (sslError->get() == SSL_ERROR_WANT_READ || sslError->get() == SSL_ERROR_WANT_WRITE) {
-            appData->waitingThreads++;
-        }
-
-        appDataLock.unlock();
-
-        switch (sslError->get()) {
-            // Successfully wrote at least one byte.
-            case SSL_ERROR_NONE: {
-                buf += result;
-                len -= result;
-                break;
-            }
-
-            // Wrote zero bytes. End of stream reached.
-            case SSL_ERROR_ZERO_RETURN: {
-                return -1;
-            }
-
-            // Need to wait for availability of underlying layer, then retry.
-            // The concept of a write timeout doesn't really make sense, and
-            // it's also not standard Java behavior, so we wait forever here.
-            case SSL_ERROR_WANT_READ:
-            case SSL_ERROR_WANT_WRITE: {
-                int selectResult =
-                        sslSelect(env, sslError->get(), fdObject, appData, write_timeout_millis);
-                if (selectResult == THROWN_EXCEPTION) {
-                    return THROWN_EXCEPTION;
-                }
-                if (selectResult == -1) {
-                    return THROW_SSLEXCEPTION;
-                }
-                if (selectResult == 0) {
-                    return THROW_SOCKETTIMEOUTEXCEPTION;
-                }
-
-                break;
-            }
-
-            // A problem occurred during a system call, but this is not
-            // necessarily an error.
-            case SSL_ERROR_SYSCALL: {
-                // Connection closed without proper shutdown. Tell caller we
-                // have reached end-of-stream.
-                if (result == 0) {
-                    return -1;
-                }
-
-                // System call has been interrupted. Simply retry.
-                if (errno == EINTR) {
-                    break;
-                }
-
-                // Note that for all other system call errors we fall through
-                // to the default case, which results in an Exception.
-                FALLTHROUGH_INTENDED;
-            }
-
-            // Everything else is basically an error.
-            default: {
-                return THROW_SSLEXCEPTION;
-            }
-        }
-    }
-    JNI_TRACE("ssl=%p sslWrite => count=%d", ssl, count);
-
-    return count;
-}
-
-/**
- * OpenSSL write function (2): write into buffer at offset n chunks.
- */
-static void NativeCrypto_SSL_write(JNIEnv* env, jclass, jlong ssl_address,
-                                   CONSCRYPT_UNUSED jobject ssl_holder, jobject fdObject,
-                                   jobject shc, jbyteArray b, jint offset, jint len,
-                                   jint write_timeout_millis) {
-    CHECK_ERROR_QUEUE_ON_RETURN;
-    SSL* ssl = to_SSL(env, ssl_address, true);
-    JNI_TRACE(
-            "ssl=%p NativeCrypto_SSL_write fd=%p shc=%p b=%p offset=%d len=%d "
-            "write_timeout_millis=%d",
-            ssl, fdObject, shc, b, offset, len, write_timeout_millis);
-    if (ssl == nullptr) {
-        return;
-    }
-    if (fdObject == nullptr) {
-        conscrypt::jniutil::throwNullPointerException(env, "fd == null");
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_write => fd == null", ssl);
-        return;
-    }
-    if (shc == nullptr) {
-        conscrypt::jniutil::throwNullPointerException(env, "sslHandshakeCallbacks == null");
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_write => sslHandshakeCallbacks == null", ssl);
-        return;
-    }
-    if (b == nullptr) {
-        conscrypt::jniutil::throwNullPointerException(env, "b == null");
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_write => b == null", ssl);
-        return;
-    }
-
-    size_t array_size = static_cast<size_t>(env->GetArrayLength(b));
-    if (ARRAY_CHUNK_INVALID(array_size, offset, len)) {
-        conscrypt::jniutil::throwException(env, "java/lang/ArrayIndexOutOfBoundsException", "b");
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_write => ArrayIndexOutOfBoundsException", ssl);
-        return;
-    }
-
-    SslError sslError;
-    int ret;
-    if (conscrypt::jniutil::isGetByteArrayElementsLikelyToReturnACopy(array_size)) {
-        if (len <= 1024) {
-            jbyte buf[1024];
-            env->GetByteArrayRegion(b, offset, len, buf);
-            ret = sslWrite(env, ssl, fdObject, shc, reinterpret_cast<const char*>(&buf[0]), len,
-                           &sslError, write_timeout_millis);
-        } else {
-            // TODO(flooey): Similar safety concerns and questions here as in SSL_read.
-            jint remaining = len;
-            jint buf_size = (remaining >= 65536) ? 65536 : remaining;
-            std::unique_ptr<jbyte[]> buf(new jbyte[static_cast<unsigned int>(buf_size)]);
-            if (buf.get() == nullptr) {
-                conscrypt::jniutil::throwOutOfMemory(env, "Unable to allocate chunk buffer");
-                return;
-            }
-            while (remaining > 0) {
-                jint chunk_size = (remaining >= buf_size) ? buf_size : remaining;
-                env->GetByteArrayRegion(b, offset, chunk_size, buf.get());
-                ret = sslWrite(env, ssl, fdObject, shc, reinterpret_cast<const char*>(buf.get()),
-                               chunk_size, &sslError, write_timeout_millis);
-                if (ret == THROW_SSLEXCEPTION || ret == THROW_SOCKETTIMEOUTEXCEPTION ||
-                    ret == THROWN_EXCEPTION) {
-                    // Encountered an error. Terminate early and handle below.
-                    break;
-                }
-                offset += ret;
-                remaining -= ret;
-            }
-        }
-    } else {
-        ScopedByteArrayRO bytes(env, b);
-        if (bytes.get() == nullptr) {
-            JNI_TRACE("ssl=%p NativeCrypto_SSL_write => threw exception", ssl);
-            return;
-        }
-        ret = sslWrite(env, ssl, fdObject, shc, reinterpret_cast<const char*>(bytes.get() + offset),
-                       len, &sslError, write_timeout_millis);
-    }
-
-    switch (ret) {
-        case THROW_SSLEXCEPTION:
-            // See sslWrite() regarding improper failure to handle normal cases.
-            conscrypt::jniutil::throwSSLExceptionWithSslErrors(env, ssl, sslError.release(),
-                                                               "Write error");
-            break;
-        case THROW_SOCKETTIMEOUTEXCEPTION:
-            conscrypt::jniutil::throwSocketTimeoutException(env, "Write timed out");
-            break;
-        case THROWN_EXCEPTION:
-            // SocketException thrown by NetFd.isClosed
-            break;
-        default:
-            break;
-    }
-}
-
 /**
  * Interrupt any pending I/O before closing the socket.
  */
@@ -10471,86 +10446,6 @@ static void NativeCrypto_SSL_interrupt(JNIEnv* env, jclass, jlong ssl_address,
         sslNotify(appData);
         sslNotify(appData);
     }
-}
-
-/**
- * OpenSSL close SSL socket function.
- */
-static void NativeCrypto_SSL_shutdown(JNIEnv* env, jclass, jlong ssl_address,
-                                      CONSCRYPT_UNUSED jobject ssl_holder, jobject fdObject,
-                                      jobject shc) {
-    CHECK_ERROR_QUEUE_ON_RETURN;
-    SSL* ssl = to_SSL(env, ssl_address, false);
-    JNI_TRACE("ssl=%p NativeCrypto_SSL_shutdown fd=%p shc=%p", ssl, fdObject, shc);
-    if (ssl == nullptr) {
-        return;
-    }
-    if (fdObject == nullptr) {
-        return;
-    }
-    if (shc == nullptr) {
-        conscrypt::jniutil::throwNullPointerException(env, "sslHandshakeCallbacks == null");
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_shutdown => sslHandshakeCallbacks == null", ssl);
-        return;
-    }
-
-    AppData* appData = toAppData(ssl);
-    if (appData != nullptr) {
-        if (!appData->setCallbackState(env, shc, fdObject)) {
-            // SocketException thrown by NetFd.isClosed
-            ERR_clear_error();
-            return;
-        }
-
-        /*
-         * Try to make socket blocking again. OpenSSL literature recommends this.
-         */
-        int fd = SSL_get_fd(ssl);
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_shutdown s=%d", ssl, fd);
-#ifndef _WIN32
-        if (fd != -1) {
-            conscrypt::netutil::setBlocking(fd, true);
-        }
-#endif
-
-        int ret = SSL_shutdown(ssl);
-        appData->clearCallbackState();
-        // callbacks can happen if server requests renegotiation
-        if (env->ExceptionCheck()) {
-            JNI_TRACE("ssl=%p NativeCrypto_SSL_shutdown => exception", ssl);
-            return;
-        }
-        switch (ret) {
-            case 0:
-                /*
-                 * Shutdown was not successful (yet), but there also
-                 * is no error. Since we can't know whether the remote
-                 * server is actually still there, and we don't want to
-                 * get stuck forever in a second SSL_shutdown() call, we
-                 * simply return. This is not security a problem as long
-                 * as we close the underlying socket, which we actually
-                 * do, because that's where we are just coming from.
-                 */
-                break;
-            case 1:
-                /*
-                 * Shutdown was successful. We can safely return. Hooray!
-                 */
-                break;
-            default:
-                /*
-                 * Everything else is a real error condition. We should
-                 * let the Java layer know about this by throwing an
-                 * exception.
-                 */
-                int sslError = SSL_get_error(ssl, ret);
-                conscrypt::jniutil::throwSSLExceptionWithSslErrors(env, ssl, sslError,
-                                                                   "SSL shutdown failed");
-                break;
-        }
-    }
-
-    ERR_clear_error();
 }
 
 static jint NativeCrypto_SSL_get_shutdown(JNIEnv* env, jclass, jlong ssl_address,
@@ -10715,8 +10610,8 @@ static jlong NativeCrypto_SSL_get_timeout(JNIEnv* env, jclass, jlong ssl_address
     return result;
 }
 
-static jint NativeCrypto_SSL_get_signature_algorithm_key_type(
-        CRITICAL_JNI_PARAMS_COMMA jint signatureAlg) {
+static jint NativeCrypto_SSL_get_signature_algorithm_key_type(CRITICAL_JNI_PARAMS_COMMA
+                                                              jint signatureAlg) {
     return SSL_get_signature_algorithm_key_type(signatureAlg);
 }
 
@@ -10735,7 +10630,8 @@ static jlong NativeCrypto_SSL_SESSION_get_timeout(JNIEnv* env, jclass, jlong ssl
 }
 
 /**
- * Gets the ID for the SSL session, or null if no session is currently available.
+ * Gets the ID for the SSL session, or null if no session is currently
+ * available.
  */
 static jbyteArray NativeCrypto_SSL_session_id(JNIEnv* env, jclass, jlong ssl_address,
                                               CONSCRYPT_UNUSED jobject ssl_holder) {
@@ -10895,11 +10791,22 @@ static jobjectArray NativeCrypto_get_cipher_names(JNIEnv* env, jclass, jstring s
     JNI_TRACE("NativeCrypto_get_cipher_names %s", selector.c_str());
 
     bssl::UniquePtr<SSL_CTX> sslCtx(SSL_CTX_new(TLS_with_buffers_method()));
+    if (sslCtx.get() == nullptr) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "Unable to allocate SSL_CTX",
+                                                             conscrypt::jniutil::throwOutOfMemory);
+        return nullptr;
+    }
     bssl::UniquePtr<SSL> ssl(SSL_new(sslCtx.get()));
+    if (ssl.get() == nullptr) {
+        conscrypt::jniutil::throwExceptionFromBoringSSLError(env, "Unable to allocate SSL",
+                                                             conscrypt::jniutil::throwOutOfMemory);
+        return nullptr;
+    }
 
     if (!SSL_set_cipher_list(ssl.get(), selector.c_str())) {
         conscrypt::jniutil::throwException(env, "java/lang/IllegalArgumentException",
                                            "Unable to set SSL cipher list");
+        ERR_clear_error();
         return nullptr;
     }
     STACK_OF(SSL_CIPHER)* ciphers = SSL_get_ciphers(ssl.get());
@@ -10998,12 +10905,12 @@ static bool ocsp_cert_id_matches_certificate(CBS* cert_id, X509* x509, X509* iss
 }
 
 /**
- * Get a SingleResponse whose CertID matches the given certificate and issuer from a
- * SEQUENCE OF SingleResponse.
+ * Get a SingleResponse whose CertID matches the given certificate and issuer
+ * from a SEQUENCE OF SingleResponse.
  *
- * If found, |out_single_response| is set to the response, and true is returned. Otherwise if an
- * error occured or no response matches the certificate, false is returned and |out_single_response|
- * is unchanged.
+ * If found, |out_single_response| is set to the response, and true is returned.
+ * Otherwise if an error occured or no response matches the certificate, false
+ * is returned and |out_single_response| is unchanged.
  */
 static bool find_ocsp_single_response(CBS* responses, X509* x509, X509* issuerX509,
                                       CBS* out_single_response) {
@@ -11037,8 +10944,8 @@ static bool find_ocsp_single_response(CBS* responses, X509* x509, X509* issuerX5
 
 /**
  * Get the BasicOCSPResponse from an OCSPResponse.
- * If parsing succeeds and the response is of type basic, |basic_response| is set to it, and true is
- * returned.
+ * If parsing succeeds and the response is of type basic, |basic_response| is
+ * set to it, and true is returned.
  */
 static bool get_ocsp_basic_response(CBS* ocsp_response, CBS* basic_response) {
     CBS tagged_response_bytes, response_bytes, response_type, response;
@@ -11068,8 +10975,8 @@ static bool get_ocsp_basic_response(CBS* ocsp_response, CBS* basic_response) {
 
 /**
  * Get the SEQUENCE OF SingleResponse from a BasicOCSPResponse.
- * If parsing succeeds, |single_responses| is set to point to the sequence of SingleResponse, and
- * true is returned.
+ * If parsing succeeds, |single_responses| is set to point to the sequence of
+ * SingleResponse, and true is returned.
  */
 static bool get_ocsp_single_responses(CBS* basic_response, CBS* single_responses) {
     // Parse the ResponseData out of the BasicOCSPResponse. Ignore the rest.
@@ -11092,8 +10999,8 @@ static bool get_ocsp_single_responses(CBS* basic_response, CBS* single_responses
 
 /**
  * Get the SEQUENCE OF Extension from a SingleResponse.
- * If parsing succeeds, |extensions| is set to point the the extension sequence and true is
- * returned.
+ * If parsing succeeds, |extensions| is set to point the the extension sequence
+ * and true is returned.
  */
 static bool get_ocsp_single_response_extensions(CBS* single_response, CBS* extensions) {
     // Skip the certID, certStatus, thisUpdate and optional nextUpdate fields.
@@ -11111,8 +11018,8 @@ static bool get_ocsp_single_response_extensions(CBS* single_response, CBS* exten
 }
 
 /*
-    public static native byte[] get_ocsp_single_extension(byte[] ocspData, String oid,
-                                                          long x509Ref, long issuerX509Ref);
+    public static native byte[] get_ocsp_single_extension(byte[] ocspData,
+   String oid, long x509Ref, long issuerX509Ref);
 */
 static jbyteArray NativeCrypto_get_ocsp_single_extension(
         JNIEnv* env, jclass, jbyteArray ocspDataBytes, jstring oid, jlong x509Ref,
@@ -11171,8 +11078,9 @@ static jbyteArray NativeCrypto_get_ocsp_single_extension(
 }
 
 static jlong NativeCrypto_getDirectBufferAddress(JNIEnv* env, jclass, jobject buffer) {
-    // The javadoc for NativeCrypto.getDirectBufferAddress(Buffer buf) defines the behaviour here,
-    // no throwing if the buffer is null or not a direct ByteBuffer.
+    // The javadoc for NativeCrypto.getDirectBufferAddress(Buffer buf) defines the
+    // behaviour here, no throwing if the buffer is null or not a direct
+    // ByteBuffer.
     if (!conscrypt::jniutil::isDirectByteBufferInstance(env, buffer)) {
         return 0;
     }
@@ -11260,8 +11168,10 @@ static jint NativeCrypto_ENGINE_SSL_do_handshake(JNIEnv* env, jclass, jlong ssl_
 
     if (shc == nullptr) {
         conscrypt::jniutil::throwNullPointerException(env, "sslHandshakeCallbacks == null");
-        JNI_TRACE("ssl=%p NativeCrypto_ENGINE_SSL_do_handshake => sslHandshakeCallbacks == null",
-                  ssl);
+        JNI_TRACE(
+                "ssl=%p NativeCrypto_ENGINE_SSL_do_handshake => sslHandshakeCallbacks "
+                "== null",
+                ssl);
         return 0;
     }
 
@@ -11316,7 +11226,7 @@ static jint NativeCrypto_ENGINE_SSL_do_handshake(JNIEnv* env, jclass, jlong ssl_
                     env, ssl, sslError.release(), "SSL handshake terminated",
                     conscrypt::jniutil::throwSSLHandshakeExceptionStr);
         }
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_do_handshake clean error => exception", ssl);
+        JNI_TRACE("ssl=%p NativeCrypto_ENGINE_SSL_do_handshake clean error => exception", ssl);
         return code;
     }
 
@@ -11328,7 +11238,7 @@ static jint NativeCrypto_ENGINE_SSL_do_handshake(JNIEnv* env, jclass, jlong ssl_
     conscrypt::jniutil::throwSSLExceptionWithSslErrors(
             env, ssl, sslError.release(), "SSL handshake aborted",
             conscrypt::jniutil::throwSSLHandshakeExceptionStr);
-    JNI_TRACE("ssl=%p NativeCrypto_SSL_do_handshake unclean error => exception", ssl);
+    JNI_TRACE("ssl=%p NativeCrypto_ENGINE_SSL_do_handshake unclean error => exception", ssl);
     return code;
 }
 
@@ -11343,7 +11253,10 @@ static void NativeCrypto_ENGINE_SSL_shutdown(JNIEnv* env, jclass, jlong ssl_addr
 
     if (shc == nullptr) {
         conscrypt::jniutil::throwNullPointerException(env, "sslHandshakeCallbacks == null");
-        JNI_TRACE("ssl=%p NativeCrypto_ENGINE_SSL_shutdown => sslHandshakeCallbacks == null", ssl);
+        JNI_TRACE(
+                "ssl=%p NativeCrypto_ENGINE_SSL_shutdown => sslHandshakeCallbacks == "
+                "null",
+                ssl);
         return;
     }
 
@@ -11412,8 +11325,10 @@ static jint NativeCrypto_ENGINE_SSL_read_direct(JNIEnv* env, jclass, jlong ssl_a
 
     if (shc == nullptr) {
         conscrypt::jniutil::throwNullPointerException(env, "sslHandshakeCallbacks == null");
-        JNI_TRACE("ssl=%p NativeCrypto_ENGINE_SSL_read_direct => sslHandshakeCallbacks == null",
-                  ssl);
+        JNI_TRACE(
+                "ssl=%p NativeCrypto_ENGINE_SSL_read_direct => sslHandshakeCallbacks "
+                "== null",
+                ssl);
         return -1;
     }
     AppData* appData = toAppData(ssl);
@@ -11434,7 +11349,8 @@ static jint NativeCrypto_ENGINE_SSL_read_direct(JNIEnv* env, jclass, jlong ssl_a
     int result = SSL_read(ssl, destPtr, length);
     appData->clearCallbackState();
     if (env->ExceptionCheck()) {
-        // An exception was thrown by one of the callbacks. Just propagate that exception.
+        // An exception was thrown by one of the callbacks. Just propagate that
+        // exception.
         ERR_clear_error();
         JNI_TRACE("ssl=%p NativeCrypto_ENGINE_SSL_read_direct => THROWN_EXCEPTION", ssl);
         return -1;
@@ -11487,8 +11403,10 @@ static jint NativeCrypto_ENGINE_SSL_read_direct(JNIEnv* env, jclass, jlong ssl_a
         }
     }
 
-    JNI_TRACE("ssl=%p NativeCrypto_ENGINE_SSL_read_direct address=%p length=%d shc=%p result=%d",
-              ssl, destPtr, length, shc, result);
+    JNI_TRACE(
+            "ssl=%p NativeCrypto_ENGINE_SSL_read_direct address=%p length=%d shc=%p "
+            "result=%d",
+            ssl, destPtr, length, shc, result);
     return result;
 }
 
@@ -11514,8 +11432,8 @@ static int NativeCrypto_ENGINE_SSL_write_BIO_direct(JNIEnv* env, jclass, jlong s
         return -1;
     }
     if (len < 0 || BIO_ctrl_get_write_guarantee(bio) < static_cast<size_t>(len)) {
-        // The network BIO couldn't handle the entire write. Don't write anything, so that we
-        // only process one packet at a time.
+        // The network BIO couldn't handle the entire write. Don't write anything,
+        // so that we only process one packet at a time.
         return 0;
     }
     const char* sourcePtr = reinterpret_cast<const char*>(address);
@@ -11539,7 +11457,8 @@ static int NativeCrypto_ENGINE_SSL_write_BIO_direct(JNIEnv* env, jclass, jlong s
     int result = BIO_write(bio, reinterpret_cast<const char*>(sourcePtr), len);
     appData->clearCallbackState();
     JNI_TRACE(
-            "ssl=%p NativeCrypto_ENGINE_SSL_write_BIO_direct bio=%p sourcePtr=%p len=%d shc=%p => "
+            "ssl=%p NativeCrypto_ENGINE_SSL_write_BIO_direct bio=%p sourcePtr=%p "
+            "len=%d shc=%p => "
             "ret=%d",
             ssl, bio, sourcePtr, len, shc, result);
     JNI_TRACE_PACKET_DATA(ssl, 'O', reinterpret_cast<const char*>(sourcePtr),
@@ -11558,8 +11477,10 @@ static int NativeCrypto_ENGINE_SSL_read_BIO_direct(JNIEnv* env, jclass, jlong ss
     }
     if (shc == nullptr) {
         conscrypt::jniutil::throwNullPointerException(env, "sslHandshakeCallbacks == null");
-        JNI_TRACE("ssl=%p NativeCrypto_ENGINE_SSL_read_BIO_direct => sslHandshakeCallbacks == null",
-                  ssl);
+        JNI_TRACE(
+                "ssl=%p NativeCrypto_ENGINE_SSL_read_BIO_direct => "
+                "sslHandshakeCallbacks == null",
+                ssl);
         return -1;
     }
     BIO* bio = to_BIO(env, bioRef);
@@ -11591,7 +11512,8 @@ static int NativeCrypto_ENGINE_SSL_read_BIO_direct(JNIEnv* env, jclass, jlong ss
     int result = BIO_read(bio, destPtr, outputSize);
     appData->clearCallbackState();
     JNI_TRACE(
-            "ssl=%p NativeCrypto_ENGINE_SSL_read_BIO_direct bio=%p destPtr=%p outputSize=%d shc=%p "
+            "ssl=%p NativeCrypto_ENGINE_SSL_read_BIO_direct bio=%p destPtr=%p "
+            "outputSize=%d shc=%p "
             "=> ret=%d",
             ssl, bio, destPtr, outputSize, shc, result);
     JNI_TRACE_PACKET_DATA(ssl, 'I', destPtr, static_cast<size_t>(result));
@@ -11608,8 +11530,10 @@ static void NativeCrypto_ENGINE_SSL_force_read(JNIEnv* env, jclass, jlong ssl_ad
     JNI_TRACE("ssl=%p NativeCrypto_ENGINE_SSL_force_read shc=%p", ssl, shc);
     if (shc == nullptr) {
         conscrypt::jniutil::throwNullPointerException(env, "sslHandshakeCallbacks == null");
-        JNI_TRACE("ssl=%p NativeCrypto_ENGINE_SSL_force_read => sslHandshakeCallbacks == null",
-                  ssl);
+        JNI_TRACE(
+                "ssl=%p NativeCrypto_ENGINE_SSL_force_read => sslHandshakeCallbacks == "
+                "null",
+                ssl);
         return;
     }
     AppData* appData = toAppData(ssl);
@@ -11628,7 +11552,8 @@ static void NativeCrypto_ENGINE_SSL_force_read(JNIEnv* env, jclass, jlong ssl_ad
     int result = SSL_peek(ssl, &c, 1);
     appData->clearCallbackState();
     if (env->ExceptionCheck()) {
-        // An exception was thrown by one of the callbacks. Just propagate that exception.
+        // An exception was thrown by one of the callbacks. Just propagate that
+        // exception.
         ERR_clear_error();
         JNI_TRACE("ssl=%p NativeCrypto_ENGINE_SSL_force_read => THROWN_EXCEPTION", ssl);
         return;
@@ -11693,8 +11618,10 @@ static int NativeCrypto_ENGINE_SSL_write_direct(JNIEnv* env, jclass, jlong ssl_a
               sourcePtr, len, shc);
     if (shc == nullptr) {
         conscrypt::jniutil::throwNullPointerException(env, "sslHandshakeCallbacks == null");
-        JNI_TRACE("ssl=%p NativeCrypto_ENGINE_SSL_write_direct => sslHandshakeCallbacks == null",
-                  ssl);
+        JNI_TRACE(
+                "ssl=%p NativeCrypto_ENGINE_SSL_write_direct => sslHandshakeCallbacks "
+                "== null",
+                ssl);
         return -1;
     }
 
@@ -11716,15 +11643,17 @@ static int NativeCrypto_ENGINE_SSL_write_direct(JNIEnv* env, jclass, jlong ssl_a
 
     int result = SSL_write(ssl, sourcePtr, len);
     appData->clearCallbackState();
-    JNI_TRACE("ssl=%p NativeCrypto_ENGINE_SSL_write_direct address=%p length=%d shc=%p => ret=%d",
-              ssl, sourcePtr, len, shc, result);
+    JNI_TRACE(
+            "ssl=%p NativeCrypto_ENGINE_SSL_write_direct address=%p length=%d shc=%p "
+            "=> ret=%d",
+            ssl, sourcePtr, len, shc, result);
     return result;
 }
 
 /**
  * public static native bool usesBoringSsl_FIPS_mode();
  */
-static jboolean NativeCrypto_usesBoringSsl_FIPS_mode() {
+static jboolean NativeCrypto_usesBoringSsl_FIPS_mode(CRITICAL_JNI_PARAMS) {
     return FIPS_mode();
 }
 
@@ -11837,7 +11766,8 @@ static void NativeCrypto_SSL_CTX_set_spake_credential(
             /* pw_len= */ pw_bytes.size(),
             /* id_prover= */ reinterpret_cast<const uint8_t*>(id_prover_bytes.get()),
             /* id_prover_len= */ id_prover_bytes.size(),
-            /* id_verifier= */ reinterpret_cast<const uint8_t*>(id_verifier_bytes.get()),
+            /* id_verifier= */
+            reinterpret_cast<const uint8_t*>(id_verifier_bytes.get()),
             /* id_verifier_len= */ id_verifier_bytes.size());
     if (ret != 1) {
         conscrypt::jniutil::throwExceptionFromBoringSSLError(env,
@@ -11850,9 +11780,11 @@ static void NativeCrypto_SSL_CTX_set_spake_credential(
         bssl::UniquePtr<SSL_CREDENTIAL> creds_client(SSL_CREDENTIAL_new_spake2plusv1_client(
                 /* context= */ reinterpret_cast<const uint8_t*>(context_bytes.get()),
                 /* context_len= */ context_bytes.size(),
-                /* client_identity= */ reinterpret_cast<const uint8_t*>(id_prover_bytes.get()),
+                /* client_identity= */
+                reinterpret_cast<const uint8_t*>(id_prover_bytes.get()),
                 /* client_identity_len= */ id_prover_bytes.size(),
-                /* server_identity= */ reinterpret_cast<const uint8_t*>(id_verifier_bytes.get()),
+                /* server_identity= */
+                reinterpret_cast<const uint8_t*>(id_verifier_bytes.get()),
                 /* server_identity_len= */ id_verifier_bytes.size(),
                 /* attempts= */ handshake_limit,
                 /* w0= */ pw_verifier_w0,
@@ -11864,9 +11796,11 @@ static void NativeCrypto_SSL_CTX_set_spake_credential(
         bssl::UniquePtr<SSL_CREDENTIAL> creds_server(SSL_CREDENTIAL_new_spake2plusv1_server(
                 /* context= */ reinterpret_cast<const uint8_t*>(context_bytes.get()),
                 /* context_len= */ context_bytes.size(),
-                /* client_identity= */ reinterpret_cast<const uint8_t*>(id_prover_bytes.get()),
+                /* client_identity= */
+                reinterpret_cast<const uint8_t*>(id_prover_bytes.get()),
                 /* client_identity_len= */ id_prover_bytes.size(),
-                /* server_identity= */ reinterpret_cast<const uint8_t*>(id_verifier_bytes.get()),
+                /* server_identity= */
+                reinterpret_cast<const uint8_t*>(id_verifier_bytes.get()),
                 /* server_identity_len= */ id_verifier_bytes.size(),
                 /* attempts= */ handshake_limit,
                 /* w0= */ pw_verifier_w0,
@@ -11919,6 +11853,7 @@ static int NativeCrypto_BIO_read(JNIEnv* env, jclass, jlong bioRef, jbyteArray o
     int read = BIO_read(bio, buffer.get(), static_cast<int>(outputSize));
     if (read <= 0) {
         conscrypt::jniutil::throwIOException(env, "BIO_read");
+        ERR_clear_error();
         JNI_TRACE("BIO_read(%p, %p) => threw IO exception", bio, outputJavaBytes);
         return 0;
     }
@@ -12052,10 +11987,13 @@ static jboolean NativeCrypto_SSL_set1_ech_config_list(JNIEnv* env, jclass, jlong
     if (ssl == nullptr) {
         return JNI_FALSE;
     }
+    if (configJavaBytes == nullptr) {
+        conscrypt::jniutil::throwNullPointerException(env, "Null pointer, ech config");
+        return JNI_FALSE;
+    }
     ScopedByteArrayRO configBytes(env, configJavaBytes);
     if (configBytes.get() == nullptr) {
-        conscrypt::jniutil::throwNullPointerException(env, "Null pointer, ech config");
-        ERR_clear_error();
+        conscrypt::jniutil::throwOutOfMemory(env, "Unable to allocate config bytes");
         JNI_TRACE("NativeCrypto_SSL_set1_ech_config_list => could not read config bytes");
         return JNI_FALSE;
     }
@@ -12086,7 +12024,8 @@ static jstring NativeCrypto_SSL_get0_ech_name_override(JNIEnv* env, jclass, jlon
     size_t ech_name_override_len;
     SSL_get0_ech_name_override(ssl, &ech_name_override, &ech_name_override_len);
     if (ech_name_override_len > 0) {
-        jstring name = env->NewStringUTF(ech_name_override);
+        std::string bounded_name(ech_name_override, ech_name_override_len);
+        jstring name = env->NewStringUTF(bounded_name.c_str());
         return name;
     }
     return nullptr;
@@ -12108,8 +12047,10 @@ static jbyteArray NativeCrypto_SSL_get0_ech_retry_configs(JNIEnv* env, jclass, j
     }
     jbyteArray result = env->NewByteArray(static_cast<jsize>(retry_configs_len));
     if (result == nullptr) {
-        JNI_TRACE("ssl=%p NativeCrypto_SSL_get0_ech_retry_configs() => creating byte array failed",
-                  ssl);
+        JNI_TRACE(
+                "ssl=%p NativeCrypto_SSL_get0_ech_retry_configs() => creating byte "
+                "array failed",
+                ssl);
         return nullptr;
     }
     env->SetByteArrayRegion(result, 0, static_cast<jsize>(retry_configs_len),
@@ -12174,12 +12115,24 @@ static jboolean NativeCrypto_SSL_CTX_ech_enable_server(JNIEnv* env, jclass, jlon
                                                        jbyteArray configJavaBytes) {
     CHECK_ERROR_QUEUE_ON_RETURN;
     SSL_CTX* ssl_ctx = to_SSL_CTX(env, ssl_ctx_address, true);
-    JNI_TRACE("NativeCrypto_SSL_CTX_ech_enable_server(keyJavaBytes=%p, configJavaBytes=%p)",
-              keyJavaBytes, configJavaBytes);
+    if (ssl_ctx == nullptr) {
+        return JNI_FALSE;
+    }
+    JNI_TRACE(
+            "NativeCrypto_SSL_CTX_ech_enable_server(keyJavaBytes=%p, "
+            "configJavaBytes=%p)",
+            keyJavaBytes, configJavaBytes);
+    if (keyJavaBytes == nullptr) {
+        conscrypt::jniutil::throwNullPointerException(env, "Null pointer, key bytes");
+        return JNI_FALSE;
+    }
+    if (configJavaBytes == nullptr) {
+        conscrypt::jniutil::throwNullPointerException(env, "Null pointer, config bytes");
+        return JNI_FALSE;
+    }
     ScopedByteArrayRO keyBytes(env, keyJavaBytes);
     if (keyBytes.get() == nullptr) {
-        conscrypt::jniutil::throwNullPointerException(env, "Null pointer, key bytes");
-        ERR_clear_error();
+        conscrypt::jniutil::throwOutOfMemory(env, "Unable to allocate key bytes");
         JNI_TRACE(
                 "NativeCrypto_SSL_CTX_ech_enable_server => threw exception: "
                 "could not read key bytes");
@@ -12187,8 +12140,7 @@ static jboolean NativeCrypto_SSL_CTX_ech_enable_server(JNIEnv* env, jclass, jlon
     }
     ScopedByteArrayRO configBytes(env, configJavaBytes);
     if (configBytes.get() == nullptr) {
-        conscrypt::jniutil::throwNullPointerException(env, "Null pointer, config bytes");
-        ERR_clear_error();
+        conscrypt::jniutil::throwOutOfMemory(env, "Unable to allocate config bytes");
         JNI_TRACE(
                 "NativeCrypto_SSL_CTX_ech_enable_server => threw exception: "
                 "could not read config bytes");
@@ -12250,6 +12202,14 @@ static JNINativeMethod sNativeCryptoMethods[] = {
         CONSCRYPT_NATIVE_METHOD(CMAC_UpdateDirect, "(" REF_CMAC_CTX "JI)V"),
         CONSCRYPT_NATIVE_METHOD(CMAC_Final, "(" REF_CMAC_CTX ")[B"),
         CONSCRYPT_NATIVE_METHOD(CMAC_Reset, "(" REF_CMAC_CTX ")V"),
+        CONSCRYPT_NATIVE_METHOD(wrap_EC_private_key_pkcs8, "([B)[B"),
+        CONSCRYPT_NATIVE_METHOD(wrap_RSA_private_key_pkcs8, "([B)[B"),
+        CONSCRYPT_NATIVE_METHOD(wrap_RSA_public_key_x509, "([B)[B"),
+        CONSCRYPT_NATIVE_METHOD(wrap_EC_public_key_x509, "([BLjava/lang/String;)[B"),
+        CONSCRYPT_NATIVE_METHOD(unwrap_RSA_private_key_pkcs8, "([B)[B"),
+        CONSCRYPT_NATIVE_METHOD(unwrap_RSA_public_key_x509, "([B)[B"),
+        CONSCRYPT_NATIVE_METHOD(unwrap_EC_private_key_pkcs8, "([B)[B"),
+        CONSCRYPT_NATIVE_METHOD(unwrap_EC_public_key_x509, "([B)[B"),
         CONSCRYPT_NATIVE_METHOD(EVP_PKEY_new_RSA, "([B[B[B[B[B[B[B[B)J"),
         CONSCRYPT_NATIVE_METHOD(EVP_PKEY_new_EC_KEY, "(" REF_EC_GROUP REF_EC_POINT "[B)J"),
         CONSCRYPT_NATIVE_METHOD(EVP_PKEY_type, "(" REF_EVP_PKEY ")I"),
@@ -12309,15 +12269,20 @@ static JNINativeMethod sNativeCryptoMethods[] = {
         CONSCRYPT_NATIVE_METHOD(ECDSA_size, "(" REF_EVP_PKEY ")I"),
         CONSCRYPT_NATIVE_METHOD(ECDSA_sign, "([BI[B" REF_EVP_PKEY ")I"),
         CONSCRYPT_NATIVE_METHOD(ECDSA_verify, "([BI[B" REF_EVP_PKEY ")I"),
+        CONSCRYPT_NATIVE_METHOD(MLDSA44_public_key_from_seed, "([B)[B"),
         CONSCRYPT_NATIVE_METHOD(MLDSA65_public_key_from_seed, "([B)[B"),
         CONSCRYPT_NATIVE_METHOD(MLDSA87_public_key_from_seed, "([B)[B"),
         CONSCRYPT_NATIVE_METHOD(SLHDSA_SHA2_128S_generate_key, "([B[B)V"),
         CONSCRYPT_NATIVE_METHOD(SLHDSA_SHA2_128S_sign, "([BI[B)[B"),
+        CONSCRYPT_NATIVE_METHOD(SLHDSA_SHA2_128S_prehash_sign, "([BII[B)[B"),
         CONSCRYPT_NATIVE_METHOD(SLHDSA_SHA2_128S_verify, "([BI[B[B)I"),
+        CONSCRYPT_NATIVE_METHOD(SLHDSA_SHA2_128S_prehash_verify, "([BI[BI[B)I"),
         CONSCRYPT_NATIVE_METHOD(X25519, "([B[B[B)Z"),
         CONSCRYPT_NATIVE_METHOD(X25519_keypair, "([B[B)V"),
         CONSCRYPT_NATIVE_METHOD(ED25519_keypair, "([B[B)V"),
         CONSCRYPT_NATIVE_METHOD(XWING_public_key_from_seed, "([B)[B"),
+        CONSCRYPT_NATIVE_METHOD(MLKEM768_public_key_from_seed, "([B)[B"),
+        CONSCRYPT_NATIVE_METHOD(MLKEM1024_public_key_from_seed, "([B)[B"),
         CONSCRYPT_NATIVE_METHOD(EVP_MD_CTX_create, "()J"),
         CONSCRYPT_NATIVE_METHOD(EVP_MD_CTX_cleanup, "(" REF_EVP_MD_CTX ")V"),
         CONSCRYPT_NATIVE_METHOD(EVP_MD_CTX_destroy, "(J)V"),
@@ -12348,6 +12313,7 @@ static JNINativeMethod sNativeCryptoMethods[] = {
         CONSCRYPT_NATIVE_METHOD(EVP_PKEY_CTX_set_rsa_mgf1_md, "(JJ)V"),
         CONSCRYPT_NATIVE_METHOD(EVP_PKEY_CTX_set_rsa_oaep_md, "(JJ)V"),
         CONSCRYPT_NATIVE_METHOD(EVP_PKEY_CTX_set_rsa_oaep_label, "(J[B)V"),
+        CONSCRYPT_NATIVE_METHOD(EVP_PKEY_CTX_set1_signature_context_string, "(J[B)V"),
         CONSCRYPT_NATIVE_METHOD(EVP_get_cipherbyname, "(Ljava/lang/String;)J"),
         CONSCRYPT_NATIVE_METHOD(EVP_CipherInit_ex, "(" REF_EVP_CIPHER_CTX "J[B[BZ)V"),
         CONSCRYPT_NATIVE_METHOD(EVP_CipherUpdate, "(" REF_EVP_CIPHER_CTX "[BI[BII)I"),
@@ -12474,15 +12440,19 @@ static JNINativeMethod sNativeCryptoMethods[] = {
         CONSCRYPT_NATIVE_METHOD(asn1_read_uint64, "(J)J"),
         CONSCRYPT_NATIVE_METHOD(asn1_read_null, "(J)V"),
         CONSCRYPT_NATIVE_METHOD(asn1_read_oid, "(J)Ljava/lang/String;"),
+        CONSCRYPT_NATIVE_METHOD(asn1_read_oid_raw, "(J)Ljava/lang/String;"),
+        CONSCRYPT_NATIVE_METHOD(asn1_read_bitstring_payload, "(JI)[B"),
         CONSCRYPT_NATIVE_METHOD(asn1_read_is_empty, "(J)Z"),
         CONSCRYPT_NATIVE_METHOD(asn1_read_free, "(J)V"),
         CONSCRYPT_NATIVE_METHOD(asn1_write_init, "()J"),
         CONSCRYPT_NATIVE_METHOD(asn1_write_sequence, "(J)J"),
         CONSCRYPT_NATIVE_METHOD(asn1_write_tag, "(JI)J"),
         CONSCRYPT_NATIVE_METHOD(asn1_write_octetstring, "(J[B)V"),
+        CONSCRYPT_NATIVE_METHOD(asn1_write_bitstring, "(J[B)V"),
         CONSCRYPT_NATIVE_METHOD(asn1_write_uint64, "(JJ)V"),
         CONSCRYPT_NATIVE_METHOD(asn1_write_null, "(J)V"),
         CONSCRYPT_NATIVE_METHOD(asn1_write_oid, "(JLjava/lang/String;)V"),
+        CONSCRYPT_NATIVE_METHOD(asn1_write_oid_raw, "(JLjava/lang/String;)V"),
         CONSCRYPT_NATIVE_METHOD(asn1_write_flush, "(J)V"),
         CONSCRYPT_NATIVE_METHOD(asn1_write_cleanup, "(J)V"),
         CONSCRYPT_NATIVE_METHOD(asn1_write_finish, "(J)[B"),
@@ -12493,9 +12463,6 @@ static JNINativeMethod sNativeCryptoMethods[] = {
         CONSCRYPT_NATIVE_METHOD(SSL_CTX_set_session_id_context, "(J" REF_SSL_CTX "[B)V"),
         CONSCRYPT_NATIVE_METHOD(SSL_CTX_set_timeout, "(J" REF_SSL_CTX "J)J"),
         CONSCRYPT_NATIVE_METHOD(SSL_new, "(J" REF_SSL_CTX ")J"),
-        CONSCRYPT_NATIVE_METHOD(SSL_enable_tls_channel_id, "(J" REF_SSL ")V"),
-        CONSCRYPT_NATIVE_METHOD(SSL_get_tls_channel_id, "(J" REF_SSL ")[B"),
-        CONSCRYPT_NATIVE_METHOD(SSL_set1_tls_channel_id, "(J" REF_SSL REF_EVP_PKEY ")V"),
         CONSCRYPT_NATIVE_METHOD(setLocalCertsAndPrivateKey, "(J" REF_SSL "[[B" REF_EVP_PKEY ")V"),
         CONSCRYPT_NATIVE_METHOD(SSL_set_client_CA_list, "(J" REF_SSL "[[B)V"),
         CONSCRYPT_NATIVE_METHOD(SSL_set_mode, "(J" REF_SSL "J)J"),
@@ -12524,16 +12491,12 @@ static JNINativeMethod sNativeCryptoMethods[] = {
         CONSCRYPT_NATIVE_METHOD(SSL_accept_renegotiations, "(J" REF_SSL ")V"),
         CONSCRYPT_NATIVE_METHOD(SSL_set_tlsext_host_name, "(J" REF_SSL "Ljava/lang/String;)V"),
         CONSCRYPT_NATIVE_METHOD(SSL_get_servername, "(J" REF_SSL ")Ljava/lang/String;"),
-        CONSCRYPT_NATIVE_METHOD(SSL_do_handshake, "(J" REF_SSL FILE_DESCRIPTOR SSL_CALLBACKS "I)V"),
         CONSCRYPT_NATIVE_METHOD(SSL_get_current_cipher, "(J" REF_SSL ")Ljava/lang/String;"),
         CONSCRYPT_NATIVE_METHOD(SSL_set1_groups, "(J" REF_SSL "[I)V"),
         CONSCRYPT_NATIVE_METHOD(SSL_get_curve_name, "(J" REF_SSL ")Ljava/lang/String;"),
         CONSCRYPT_NATIVE_METHOD(SSL_get_version, "(J" REF_SSL ")Ljava/lang/String;"),
         CONSCRYPT_NATIVE_METHOD(SSL_get0_peer_certificates, "(J" REF_SSL ")[[B"),
-        CONSCRYPT_NATIVE_METHOD(SSL_read, "(J" REF_SSL FILE_DESCRIPTOR SSL_CALLBACKS "[BIII)I"),
-        CONSCRYPT_NATIVE_METHOD(SSL_write, "(J" REF_SSL FILE_DESCRIPTOR SSL_CALLBACKS "[BIII)V"),
         CONSCRYPT_NATIVE_METHOD(SSL_interrupt, "(J" REF_SSL ")V"),
-        CONSCRYPT_NATIVE_METHOD(SSL_shutdown, "(J" REF_SSL FILE_DESCRIPTOR SSL_CALLBACKS ")V"),
         CONSCRYPT_NATIVE_METHOD(SSL_get_shutdown, "(J" REF_SSL ")I"),
         CONSCRYPT_NATIVE_METHOD(SSL_free, "(J" REF_SSL ")V"),
         CONSCRYPT_NATIVE_METHOD(SSL_SESSION_session_id, "(J)[B"),

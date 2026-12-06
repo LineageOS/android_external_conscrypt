@@ -266,6 +266,16 @@ final public class Platform {
         }
     }
 
+    public static void setSSLParameters(SSLParameters params, SSLParametersImpl impl) {
+        try {
+            setSSLParametersOnImpl(params, impl);
+        } catch (NoSuchMethodException | IllegalAccessException ignored) {
+            // Ignored
+        } catch (InvocationTargetException e) {
+            throw new RuntimeException(e.getCause());
+        }
+    }
+
     public static void setSSLParameters(SSLParameters params, SSLParametersImpl impl,
                                         AbstractConscryptSocket socket) {
         try {
@@ -341,6 +351,16 @@ final public class Platform {
         } catch (NoSuchMethodException | IllegalArgumentException | IllegalAccessException
                  | InvocationTargetException e) {
             // Do nothing.
+        }
+    }
+
+    public static void getSSLParameters(SSLParameters params, SSLParametersImpl impl) {
+        try {
+            getSSLParametersFromImpl(params, impl);
+        } catch (NoSuchMethodException | IllegalAccessException ignored) {
+            // Ignored
+        } catch (InvocationTargetException e) {
+            throw new RuntimeException(e.getCause());
         }
     }
 
@@ -563,68 +583,6 @@ final public class Platform {
         return new ConscryptEngineSocket(socket, hostname, port, autoClose, sslParameters);
     }
 
-    static ConscryptFileDescriptorSocket createFileDescriptorSocket(SSLParametersImpl sslParameters)
-            throws IOException {
-        if (Build.VERSION.SDK_INT >= 24) {
-            return new Java8FileDescriptorSocket(sslParameters);
-        }
-        return new ConscryptFileDescriptorSocket(sslParameters);
-    }
-
-    static ConscryptFileDescriptorSocket createFileDescriptorSocket(String hostname, int port,
-                                                                    SSLParametersImpl sslParameters)
-            throws IOException {
-        if (Build.VERSION.SDK_INT >= 24) {
-            return new Java8FileDescriptorSocket(hostname, port, sslParameters);
-        }
-        return new ConscryptFileDescriptorSocket(hostname, port, sslParameters);
-    }
-
-    static ConscryptFileDescriptorSocket createFileDescriptorSocket(InetAddress address, int port,
-                                                                    SSLParametersImpl sslParameters)
-            throws IOException {
-        if (Build.VERSION.SDK_INT >= 24) {
-            return new Java8FileDescriptorSocket(address, port, sslParameters);
-        }
-        return new ConscryptFileDescriptorSocket(address, port, sslParameters);
-    }
-
-    static ConscryptFileDescriptorSocket createFileDescriptorSocket(String hostname, int port,
-                                                                    InetAddress clientAddress,
-                                                                    int clientPort,
-                                                                    SSLParametersImpl sslParameters)
-            throws IOException {
-        if (Build.VERSION.SDK_INT >= 24) {
-            return new Java8FileDescriptorSocket(hostname, port, clientAddress, clientPort,
-                                                 sslParameters);
-        }
-        return new ConscryptFileDescriptorSocket(hostname, port, clientAddress, clientPort,
-                                                 sslParameters);
-    }
-
-    static ConscryptFileDescriptorSocket createFileDescriptorSocket(InetAddress address, int port,
-                                                                    InetAddress clientAddress,
-                                                                    int clientPort,
-                                                                    SSLParametersImpl sslParameters)
-            throws IOException {
-        if (Build.VERSION.SDK_INT >= 24) {
-            return new Java8FileDescriptorSocket(address, port, clientAddress, clientPort,
-                                                 sslParameters);
-        }
-        return new ConscryptFileDescriptorSocket(address, port, clientAddress, clientPort,
-                                                 sslParameters);
-    }
-
-    static ConscryptFileDescriptorSocket createFileDescriptorSocket(Socket socket, String hostname,
-                                                                    int port, boolean autoClose,
-                                                                    SSLParametersImpl sslParameters)
-            throws IOException {
-        if (Build.VERSION.SDK_INT >= 24) {
-            return new Java8FileDescriptorSocket(socket, hostname, port, autoClose, sslParameters);
-        }
-        return new ConscryptFileDescriptorSocket(socket, hostname, port, autoClose, sslParameters);
-    }
-
     /**
      * Wrap the SocketFactory with the platform wrapper if needed for compatability.
      */
@@ -747,56 +705,6 @@ final public class Platform {
 
     public static void blockGuardOnNetwork() {
         BlockGuard.getThreadPolicy().onNetwork();
-    }
-
-    /**
-     * OID to Algorithm Name mapping.
-     */
-    @SuppressWarnings("LiteralClassName")
-    public static String oidToAlgorithmName(String oid) {
-        // Old Harmony style
-        try {
-            Class<?> algNameMapperClass =
-                    Class.forName("org.apache.harmony.security.utils.AlgNameMapper");
-            Method map2AlgNameMethod =
-                    algNameMapperClass.getDeclaredMethod("map2AlgName", String.class);
-            map2AlgNameMethod.setAccessible(true);
-            return (String) map2AlgNameMethod.invoke(null, oid);
-        } catch (InvocationTargetException e) {
-            Throwable cause = e.getCause();
-            if (cause instanceof RuntimeException) {
-                throw (RuntimeException) cause;
-            } else if (cause instanceof Error) {
-                throw (Error) cause;
-            }
-            throw new RuntimeException(e);
-        } catch (Exception ignored) {
-            // Ignored
-        }
-
-        // Newer OpenJDK style
-        try {
-            Class<?> algorithmIdClass = Class.forName("sun.security.x509.AlgorithmId");
-            Method getMethod = algorithmIdClass.getDeclaredMethod("get", String.class);
-            getMethod.setAccessible(true);
-            Method getNameMethod = algorithmIdClass.getDeclaredMethod("getName");
-            getNameMethod.setAccessible(true);
-
-            Object algIdObj = getMethod.invoke(null, oid);
-            return (String) getNameMethod.invoke(algIdObj);
-        } catch (InvocationTargetException e) {
-            Throwable cause = e.getCause();
-            if (cause instanceof RuntimeException) {
-                throw (RuntimeException) cause;
-            } else if (cause instanceof Error) {
-                throw (Error) cause;
-            }
-            throw new RuntimeException(e);
-        } catch (Exception ignored) {
-            // Ignored
-        }
-
-        return oid;
     }
 
     /**

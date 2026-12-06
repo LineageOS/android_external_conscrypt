@@ -72,9 +72,7 @@ import javax.crypto.spec.DHParameterSpec;
 
 import tests.util.ServiceTester;
 
-/**
- * @hide This class is not part of the Android public SDK API
- */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @RunWith(JUnit4.class)
 public class KeyPairGeneratorTest {
     // BEGIN Android-Added: Allow access to deprecated BC algorithms.
@@ -86,20 +84,11 @@ public class KeyPairGeneratorTest {
     // END Android-Added: Allow access to deprecated BC algorithms.
 
     @Test
+    @NonCts(reason = NonCtsReasons.INTERNAL_APIS)
+    @NonMts(reason = NonMtsReasons.API_LEVEL_GATING)
     public void test_getInstance() throws Exception {
         ServiceTester
                 .test("KeyPairGenerator")
-                .withAlgorithm("RSA")
-                .withAlgorithm("XWING")
-                .withAlgorithm("DSA")
-                .withAlgorithm("DH")
-                .withAlgorithm("ML-DSA-65")
-                .withAlgorithm("ML-DSA-87")
-                .withAlgorithm("EdDSA")
-                .withAlgorithm("SLH-DSA-SHA2-128S")
-                .withAlgorithm("XDH")
-                .withAlgorithm("ML-DSA")
-                .withAlgorithm("EC")
                 // Do not test AndroidKeyStore Provider. It does not accept vanilla public keys for
                 // signature verification. It's OKish not to test here because it's tested by
                 // cts/tests/tests/keystore.
@@ -114,6 +103,14 @@ public class KeyPairGeneratorTest {
                 // provider, which doesn't exist on OpenJDK 7, and thus totally fails.  This appears
                 // to be a bug introduced into later revisions of OpenJDK 7.
                 .skipProvider("SunPKCS11-NSS")
+                // Skip all composite signature algorithms that include "RSA3072" and "RSA4096",
+                // because they are very slow. It's enough to just test the "RSA2048" variants only.
+                .skipAlgorithm("MLDSA65-RSA3072-PSS-SHA512")
+                .skipAlgorithm("MLDSA65-RSA3072-PKCS15-SHA512")
+                .skipAlgorithm("MLDSA87-RSA3072-PSS-SHA512")
+                .skipAlgorithm("MLDSA65-RSA4096-PSS-SHA512")
+                .skipAlgorithm("MLDSA65-RSA4096-PKCS15-SHA512")
+                .skipAlgorithm("MLDSA87-RSA4096-PSS-SHA512")
                 .run(new ServiceTester.Test() {
                     @Override
                     // g3-add: @SuppressWarnings("InsecureCryptoUsage")
@@ -195,6 +192,21 @@ public class KeyPairGeneratorTest {
         putKeySize("ML-DSA-87", -1);
         putKeySize("SLH-DSA-SHA2-128S", -1);
         putKeySize("XWING", -1);
+        putKeySize("MLDSA44-RSA2048-PSS-SHA256", -1);
+        putKeySize("MLDSA44-RSA2048-PKCS15-SHA256", -1);
+        putKeySize("MLDSA44-Ed25519-SHA512", -1);
+        putKeySize("MLDSA44-ECDSA-P256-SHA256", -1);
+        putKeySize("MLDSA65-RSA3072-PSS-SHA512", -1);
+        putKeySize("MLDSA65-RSA3072-PKCS15-SHA512", -1);
+        putKeySize("MLDSA65-RSA4096-PSS-SHA512", -1);
+        putKeySize("MLDSA65-RSA4096-PKCS15-SHA512", -1);
+        putKeySize("MLDSA65-Ed25519-SHA512", -1);
+        putKeySize("MLDSA65-ECDSA-P256-SHA512", -1);
+        putKeySize("MLDSA65-ECDSA-P384-SHA512", -1);
+        putKeySize("MLDSA87-RSA3072-PSS-SHA512", -1);
+        putKeySize("MLDSA87-RSA4096-PSS-SHA512", -1);
+        putKeySize("MLDSA87-ECDSA-P384-SHA512", -1);
+        putKeySize("MLDSA87-ECDSA-P521-SHA512", -1);
     }
 
     /** Elliptic Curve Crypto named curves that should be supported. */
@@ -317,8 +329,8 @@ public class KeyPairGeneratorTest {
             // serializable, so just skip them.
             return;
         }
-        if (expectedAlgorithm.equals("ML-DSA")) {
-            // ML-DSA keys are not yet serializable, so just skip them.
+        if (expectedAlgorithm.equals("ML-DSA") || expectedAlgorithm.startsWith("MLDSA")) {
+            // ML-DSA and Composite ML-DSA keys are not yet serializable, so just skip them.
             return;
         }
         if (expectedAlgorithm.equals("ML-KEM")) {
@@ -359,7 +371,7 @@ public class KeyPairGeneratorTest {
         byte[] encoded = k.getEncoded();
 
         String keyAlgo = k.getAlgorithm();
-        for (Provider p : Security.getProviders()) {
+        for (Provider p : ServiceTester.getProviders()) {
             Set<Provider.Service> services = p.getServices();
             for (Provider.Service service : services) {
                 if (!"KeyFactory".equals(service.getType())) {

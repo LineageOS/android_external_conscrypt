@@ -24,9 +24,13 @@ import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeFalse;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
+import org.conscrypt.AllocatedBuffer;
+import org.conscrypt.BufferAllocator;
+import org.conscrypt.Conscrypt;
 import org.conscrypt.OpenSSLSocketImpl;
 import org.conscrypt.TestUtils;
 import org.conscrypt.java.security.StandardNames;
@@ -73,14 +77,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 import javax.net.ssl.KeyManager;
-import javax.net.ssl.KeyManagerFactory;
-import javax.net.ssl.ManagerFactoryParameters;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLProtocolException;
-import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
@@ -95,6 +97,8 @@ public class SSLSocketTest {
     private final ThreadGroup threadGroup = new ThreadGroup("SSLSocketTest");
     private final ExecutorService executor =
             Executors.newCachedThreadPool(t -> new Thread(threadGroup, t));
+
+    private static final TestSSLContext testSslContext = TestSSLContext.create();
 
     String getCurveName(SSLSocket socket) {
         return ((OpenSSLSocketImpl) socket).getCurveNameForTesting();
@@ -148,12 +152,12 @@ public class SSLSocketTest {
     @Test
     public void test_SSLSocket_defaultConfiguration() throws Exception {
         SSLConfigurationAsserts.assertSSLSocketDefaultConfiguration(
-                (SSLSocket) SSLSocketFactory.getDefault().createSocket());
+                (SSLSocket) testSslContext.clientContext.getSocketFactory().createSocket());
     }
 
     @Test
     public void test_SSLSocket_getSupportedCipherSuites_returnsCopies() throws Exception {
-        SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
+        SSLSocketFactory sf = testSslContext.clientContext.getSocketFactory();
         try (SSLSocket ssl = (SSLSocket) sf.createSocket()) {
             assertNotSame(ssl.getSupportedCipherSuites(), ssl.getSupportedCipherSuites());
         }
@@ -269,6 +273,65 @@ public class SSLSocketTest {
     }
 
     @Test
+    public void setBufferAllocator_afterConnect_fails() throws Exception {
+        TestSSLSocketPair pair = TestSSLSocketPair.create();
+        BufferAllocator unpooledBufferAllocator = BufferAllocator.unpooled();
+        pair.connect();
+        assertThrows(IllegalStateException.class,
+                     () -> Conscrypt.setBufferAllocator(pair.client, unpooledBufferAllocator));
+    }
+
+    // BufferAllocator that counts allocations.
+    private static final class SpyBufferAllocator extends BufferAllocator {
+        private final BufferAllocator bufferAllocator;
+        private int directAllocationCount = 0;
+        private int heapAllocationCount = 0;
+
+        SpyBufferAllocator(BufferAllocator bufferAllocator) {
+            this.bufferAllocator = bufferAllocator;
+        }
+
+        @Override
+        public AllocatedBuffer allocateDirectBuffer(int capacity) {
+            directAllocationCount++;
+            return bufferAllocator.allocateDirectBuffer(capacity);
+        }
+
+        @Override
+        public AllocatedBuffer allocateHeapBuffer(int capacity) {
+            heapAllocationCount++;
+            return bufferAllocator.allocateHeapBuffer(capacity);
+        }
+    }
+
+    @Test
+    public void setBufferAllocator_works() throws Exception {
+        TestSSLSocketPair pair = TestSSLSocketPair.create();
+        SpyBufferAllocator clientBufferAllocator =
+                new SpyBufferAllocator(BufferAllocator.unpooled());
+        SpyBufferAllocator serverBufferAllocator =
+                new SpyBufferAllocator(BufferAllocator.unpooled());
+        Conscrypt.setBufferAllocator(pair.client, clientBufferAllocator);
+        Conscrypt.setBufferAllocator(pair.server, serverBufferAllocator);
+        pair.connect();
+
+        pair.client.getOutputStream().write(new byte[] {1, 2, 3, 4});
+        assertEquals(1, pair.server.getInputStream().read());
+        assertEquals(3, pair.server.getInputStream().read(new byte[4]));
+
+        pair.server.getOutputStream().write(new byte[] {1, 2, 3, 4});
+        assertEquals(1, pair.client.getInputStream().read());
+        assertEquals(3, pair.client.getInputStream().read(new byte[4]));
+
+        assertTrue(clientBufferAllocator.directAllocationCount > 0);
+        assertTrue(serverBufferAllocator.directAllocationCount > 0);
+
+        // allocateHeapBuffer is currently not called.
+        assertEquals(0, clientBufferAllocator.heapAllocationCount);
+        assertEquals(0, serverBufferAllocator.heapAllocationCount);
+    }
+
+    @Test
     public void test_SSLSocket_getInputStream_available() throws Exception {
         TestSSLSocketPair pair = TestSSLSocketPair.create().connect();
 
@@ -305,7 +368,7 @@ public class SSLSocketTest {
 
     @Test
     public void test_SSLSocket_getEnabledCipherSuites_returnsCopies() throws Exception {
-        SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
+        SSLSocketFactory sf = testSslContext.clientContext.getSocketFactory();
         try (SSLSocket ssl = (SSLSocket) sf.createSocket()) {
             assertNotSame(ssl.getEnabledCipherSuites(), ssl.getEnabledCipherSuites());
         }
@@ -313,7 +376,7 @@ public class SSLSocketTest {
 
     @Test
     public void test_SSLSocket_setEnabledCipherSuites_storesCopy() throws Exception {
-        SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
+        SSLSocketFactory sf = testSslContext.clientContext.getSocketFactory();
         try (SSLSocket ssl = (SSLSocket) sf.createSocket()) {
             String[] array = new String[] {ssl.getEnabledCipherSuites()[0]};
             String originalFirstElement = array[0];
@@ -372,7 +435,7 @@ public class SSLSocketTest {
 
     @Test
     public void test_SSLSocket_getSupportedProtocols_returnsCopies() throws Exception {
-        SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
+        SSLSocketFactory sf = testSslContext.clientContext.getSocketFactory();
         try (SSLSocket ssl = (SSLSocket) sf.createSocket()) {
             assertNotSame(ssl.getSupportedProtocols(), ssl.getSupportedProtocols());
         }
@@ -380,7 +443,7 @@ public class SSLSocketTest {
 
     @Test
     public void test_SSLSocket_getEnabledProtocols_returnsCopies() throws Exception {
-        SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
+        SSLSocketFactory sf = testSslContext.clientContext.getSocketFactory();
         try (SSLSocket ssl = (SSLSocket) sf.createSocket()) {
             assertNotSame(ssl.getEnabledProtocols(), ssl.getEnabledProtocols());
         }
@@ -388,7 +451,7 @@ public class SSLSocketTest {
 
     @Test
     public void test_SSLSocket_setEnabledProtocols_storesCopy() throws Exception {
-        SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
+        SSLSocketFactory sf = testSslContext.clientContext.getSocketFactory();
         try (SSLSocket ssl = (SSLSocket) sf.createSocket()) {
             String[] array = new String[] {ssl.getEnabledProtocols()[0]};
             String originalFirstElement = array[0];
@@ -400,7 +463,7 @@ public class SSLSocketTest {
 
     @Test
     public void test_SSLSocket_setEnabledProtocols() throws Exception {
-        SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
+        SSLSocketFactory sf = testSslContext.clientContext.getSocketFactory();
         try (SSLSocket ssl = (SSLSocket) sf.createSocket()) {
             assertThrows(IllegalArgumentException.class, () -> ssl.setEnabledProtocols(null));
             assertThrows(IllegalArgumentException.class,
@@ -412,7 +475,7 @@ public class SSLSocketTest {
             ssl.setEnabledProtocols(ssl.getSupportedProtocols());
             // Check that setEnabledProtocols affects getEnabledProtocols
             for (String protocol : ssl.getSupportedProtocols()) {
-                if ("SSLv2Hello".equals(protocol)) {
+                if (protocol.equals("SSLv2Hello")) {
                     // Should fail when SSLv2Hello is set by itself
                     assertThrows(IllegalArgumentException.class,
                                  () -> ssl.setEnabledProtocols(new String[] {protocol}));
@@ -490,7 +553,7 @@ public class SSLSocketTest {
 
     @Test
     public void test_SSLSocket_getSession() throws Exception {
-        SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
+        SSLSocketFactory sf = testSslContext.clientContext.getSocketFactory();
         try (SSLSocket ssl = (SSLSocket) sf.createSocket()) {
             SSLSession session = ssl.getSession();
             assertNotNull(session);
@@ -500,7 +563,7 @@ public class SSLSocketTest {
 
     @Test
     public void test_SSLSocket_getHandshakeSession_unconnected() throws Exception {
-        SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
+        SSLSocketFactory sf = testSslContext.clientContext.getSocketFactory();
         try (SSLSocket socket = (SSLSocket) sf.createSocket()) {
             SSLSession session = socket.getHandshakeSession();
             assertNull(session);
@@ -509,6 +572,11 @@ public class SSLSocketTest {
 
     @Test
     public void test_SSLSocket_getHandshakeSession_duringHandshake_client() throws Exception {
+        // On Android, this test fails because Platform.getOriginalHostNameFromInetAddress
+        // uses reflection on private members of InetAddressHolder, which is blocked
+        // by non-SDK interface restrictions (hidden API enforcement).
+        assumeFalse(TestUtils.isAndroid());
+
         // We can't reference the actual context we're using, since we need to pass
         // the test trust manager in to construct it, so create reference objects that
         // we can test against.
@@ -749,7 +817,7 @@ public class SSLSocketTest {
     @Test
     public void test_SSLSocket_getSSLParameters() throws Exception {
         TestUtils.assumeSetEndpointIdentificationAlgorithmAvailable();
-        SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
+        SSLSocketFactory sf = testSslContext.clientContext.getSocketFactory();
         try (SSLSocket ssl = (SSLSocket) sf.createSocket()) {
             SSLParameters p = ssl.getSSLParameters();
             assertNotNull(p);
@@ -773,7 +841,7 @@ public class SSLSocketTest {
 
     @Test
     public void test_SSLSocket_setSSLParameters() throws Exception {
-        SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
+        SSLSocketFactory sf = testSslContext.clientContext.getSocketFactory();
         try (SSLSocket ssl = (SSLSocket) sf.createSocket()) {
             String[] defaultCipherSuites = ssl.getEnabledCipherSuites();
             String[] defaultProtocols = ssl.getEnabledProtocols();
@@ -821,7 +889,7 @@ public class SSLSocketTest {
 
     @Test
     public void setAndGetSSLParameters_alwaysSupportsDefaultCipherSuites() throws Exception {
-        SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
+        SSLSocketFactory sf = testSslContext.clientContext.getSocketFactory();
         try (SSLSocket ssl = (SSLSocket) sf.createSocket()) {
             SSLParameters inputParameters = new SSLParameters(
                     new String[] {"TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256"},
@@ -841,7 +909,7 @@ public class SSLSocketTest {
     @Test
     public void setSSLParameters_invalidCipherSuite_throwsIllegalArgumentException()
             throws Exception {
-        SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
+        SSLSocketFactory sf = testSslContext.clientContext.getSocketFactory();
         try (SSLSocket ssl = (SSLSocket) sf.createSocket()) {
             SSLParameters parameters =
                     new SSLParameters(new String[] {"invalid"}, new String[] {"TLSv1.3"});
@@ -860,7 +928,7 @@ public class SSLSocketTest {
 
     @Test
     public void setAndGetSSLParameters_withSetNamedGroups_worksIfSupported() throws Exception {
-        SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
+        SSLSocketFactory sf = testSslContext.clientContext.getSocketFactory();
         try (SSLSocket ssl = (SSLSocket) sf.createSocket()) {
             SSLParameters parameters = new SSLParameters(new String[] {"TLS_AES_128_GCM_SHA256"},
                                                          new String[] {"TLSv1.3"});
@@ -883,7 +951,7 @@ public class SSLSocketTest {
         try (ServerSocket listening = new ServerSocket(0)) {
             Socket underlying = new Socket(listening.getInetAddress(), listening.getLocalPort());
             assertEquals(0, underlying.getSoTimeout());
-            SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
+            SSLSocketFactory sf = testSslContext.clientContext.getSocketFactory();
             Socket wrapping = sf.createSocket(underlying, null, -1, false);
             assertEquals(0, wrapping.getSoTimeout());
             // setting wrapper sets underlying and ...
@@ -907,7 +975,7 @@ public class SSLSocketTest {
         // setSoTimeout applies to read, not connect, so connect first
         Socket underlying = new Socket(listening.getInetAddress(), listening.getLocalPort());
         Socket server = listening.accept();
-        SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
+        SSLSocketFactory sf = testSslContext.clientContext.getSocketFactory();
         Socket clientWrapping = sf.createSocket(underlying, null, -1, false);
         underlying.setSoTimeout(1);
         assertThrows(SocketTimeoutException.class, () -> clientWrapping.getInputStream().read());
@@ -915,6 +983,34 @@ public class SSLSocketTest {
         server.close();
         underlying.close();
         listening.close();
+    }
+
+    @Test
+    public void test_SSLSocket_oversizedTlsRecordHeader_throwsSSLException() throws Exception {
+        try (ServerSocket listening = new ServerSocket(0)) {
+            Future<Void> serverTask = executor.submit(() -> {
+                try (Socket server = listening.accept()) {
+                    byte[] headerAndPayload = new byte[16709];
+                    headerAndPayload[0] = 0x16; // SSL3_RT_HANDSHAKE
+                    headerAndPayload[1] = 0x03; // TLS 1.2 major
+                    headerAndPayload[2] = 0x03; // TLS 1.2 minor
+                    headerAndPayload[3] = (byte) 0xFF; // length high byte (0xFFFF = 65535)
+                    headerAndPayload[4] = (byte) 0xFF; // length low byte
+                    server.getOutputStream().write(headerAndPayload);
+                    server.getOutputStream().flush();
+                    Thread.sleep(500);
+                }
+                return null;
+            });
+
+            SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
+            try (SSLSocket client = (SSLSocket) sf.createSocket(listening.getInetAddress(),
+                                                                listening.getLocalPort())) {
+                assertThrows(SSLException.class, client::startHandshake);
+            } finally {
+                serverTask.get(5, TimeUnit.SECONDS);
+            }
+        }
     }
 
     @Test
@@ -980,8 +1076,13 @@ public class SSLSocketTest {
         c.get();
         // By default, BoringSSL uses X25519, P-256, and P-384, in this order.
         // So X25519 gets priority.
-        assertEquals("X25519", getCurveName(client));
-        assertEquals("X25519", getCurveName(server));
+        // We also allow for X25519MLKEM768, as that may be the default in the future.
+        String clientCurve = getCurveName(client);
+        String serverCurve = getCurveName(server);
+        assertTrue("Unexpected client curve: " + clientCurve,
+                   clientCurve.equals("X25519") || clientCurve.equals("X25519MLKEM768"));
+        assertTrue("Unexpected server curve: " + serverCurve,
+                   serverCurve.equals("X25519") || serverCurve.equals("X25519MLKEM768"));
         client.close();
         server.close();
         context.close();
@@ -1032,14 +1133,19 @@ public class SSLSocketTest {
         s.get();
         c.get();
         // By default, BoringSSL uses X25519, P-256, and P-384.
+        // On newer versions of BoringSSL, X25519MLKEM768 is also a default.
         if (sslParametersSupportsNamedGroups()) {
             // If the client requests P-256, it will be chosen.
             assertEquals("P-256", getCurveName(client));
             assertEquals("P-256", getCurveName(server));
         } else {
-            // Otherwise, X25519 gets priority.
-            assertEquals("X25519", getCurveName(client));
-            assertEquals("X25519", getCurveName(server));
+            // Otherwise, X25519 or X25519MLKEM768 gets priority.
+            String clientCurve = getCurveName(client);
+            String serverCurve = getCurveName(server);
+            assertTrue("Curve is not X25519 or X25519MLKEM768: " + clientCurve,
+                       clientCurve.equals("X25519") || clientCurve.equals("X25519MLKEM768"));
+            assertTrue("Curve is not X25519 or X25519MLKEM768: " + serverCurve,
+                       serverCurve.equals("X25519") || serverCurve.equals("X25519MLKEM768"));
         }
         client.close();
         server.close();
@@ -1067,14 +1173,19 @@ public class SSLSocketTest {
         s.get();
         c.get();
         // By default, BoringSSL uses X25519, P-256, and P-384.
+        // On newer versions of BoringSSL, X25519MLKEM768 is also a default.
         if (sslParametersSupportsNamedGroups()) {
             // If the client requests P-384, it will be chosen.
             assertEquals("P-384", getCurveName(client));
             assertEquals("P-384", getCurveName(server));
         } else {
-            // Otherwise, X25519 gets priority.
-            assertEquals("X25519", getCurveName(client));
-            assertEquals("X25519", getCurveName(server));
+            // Otherwise, X25519 or X25519MLKEM768 gets priority.
+            String clientCurve = getCurveName(client);
+            String serverCurve = getCurveName(server);
+            assertTrue("Curve is not X25519 or X25519MLKEM768: " + clientCurve,
+                       clientCurve.equals("X25519") || clientCurve.equals("X25519MLKEM768"));
+            assertTrue("Curve is not X25519 or X25519MLKEM768: " + serverCurve,
+                       serverCurve.equals("X25519") || serverCurve.equals("X25519MLKEM768"));
         }
         client.close();
         server.close();
@@ -1109,9 +1220,76 @@ public class SSLSocketTest {
             assertEquals("P-384", getCurveName(client));
             assertEquals("P-384", getCurveName(server));
         } else {
-            // The defaults are used, and X25519 gets priority.
-            assertEquals("X25519", getCurveName(client));
-            assertEquals("X25519", getCurveName(server));
+            // The defaults are used, and X25519 or X25519MLKEM768 gets priority.
+            String clientCurve = getCurveName(client);
+            String serverCurve = getCurveName(server);
+            assertTrue("Curve is not X25519 or X25519MLKEM768: " + clientCurve,
+                       clientCurve.equals("X25519") || clientCurve.equals("X25519MLKEM768"));
+            assertTrue("Curve is not X25519 or X25519MLKEM768: " + serverCurve,
+                       serverCurve.equals("X25519") || serverCurve.equals("X25519MLKEM768"));
+        }
+        client.close();
+        server.close();
+        context.close();
+    }
+
+    @Test
+    public void handshake_setsNamedGroupsBeforeAccept_usesFirstServerNamedGroupThatClientSupports()
+            throws Exception {
+        TestSSLContext context = TestSSLContext.create();
+        final SSLSocket client = (SSLSocket) context.clientContext.getSocketFactory().createSocket(
+                context.host, context.port);
+
+        {
+            SSLParameters parameters = context.serverSocket.getSSLParameters();
+            setNamedGroups(parameters, new String[] {"P-384", "X25519"});
+            context.serverSocket.setSSLParameters(parameters);
+
+            if (sslParametersSupportsNamedGroups()) {
+                assertArrayEquals(new String[] {"P-384", "X25519"},
+                                  getNamedGroupsOrNull(context.serverSocket.getSSLParameters()));
+            } else {
+                assertArrayEquals(null,
+                                  getNamedGroupsOrNull(context.serverSocket.getSSLParameters()));
+            }
+        }
+        {
+            SSLParameters parameters = client.getSSLParameters();
+            setNamedGroups(parameters, new String[] {"P-521", "X25519", "P-384"});
+            client.setSSLParameters(parameters);
+
+            if (sslParametersSupportsNamedGroups()) {
+                assertArrayEquals(new String[] {"P-521", "X25519", "P-384"},
+                                  getNamedGroupsOrNull(client.getSSLParameters()));
+            } else {
+                assertArrayEquals(null, getNamedGroupsOrNull(client.getSSLParameters()));
+            }
+        }
+
+        final SSLSocket server = (SSLSocket) context.serverSocket.accept();
+
+        Future<Void> s = runAsync(() -> {
+            server.startHandshake();
+            return null;
+        });
+        Future<Void> c = runAsync(() -> {
+            client.startHandshake();
+            return null;
+        });
+        s.get();
+        c.get();
+        if (sslParametersSupportsNamedGroups()) {
+            // P-384 is the first named group in the server's list that both support.
+            assertEquals("P-384", getCurveName(client));
+            assertEquals("P-384", getCurveName(server));
+        } else {
+            // The defaults are used, X25519 or X25519MLKEM768 gets priority.
+            String clientCurve = getCurveName(client);
+            String serverCurve = getCurveName(server);
+            assertTrue("Curve is not X25519 or X25519MLKEM768: " + clientCurve,
+                       clientCurve.equals("X25519") || clientCurve.equals("X25519MLKEM768"));
+            assertTrue("Curve is not X25519 or X25519MLKEM768: " + serverCurve,
+                       serverCurve.equals("X25519") || serverCurve.equals("X25519MLKEM768"));
         }
         client.close();
         server.close();
@@ -1144,10 +1322,72 @@ public class SSLSocketTest {
             assertEquals("X25519MLKEM768", getCurveName(client));
             assertEquals("X25519MLKEM768", getCurveName(server));
         } else {
-            // The defaults are used, and X25519 gets priority.
-            assertEquals("X25519", getCurveName(client));
-            assertEquals("X25519", getCurveName(server));
+            // The defaults are used, and X25519 or X25519MLKEM768 gets priority.
+            String clientCurve = getCurveName(client);
+            String serverCurve = getCurveName(server);
+            assertTrue("Curve is not X25519 or X25519MLKEM768: " + clientCurve,
+                       clientCurve.equals("X25519") || clientCurve.equals("X25519MLKEM768"));
+            assertTrue("Curve is not X25519 or X25519MLKEM768: " + serverCurve,
+                       serverCurve.equals("X25519") || serverCurve.equals("X25519MLKEM768"));
         }
+        client.close();
+        server.close();
+        context.close();
+    }
+
+    @Test
+    public void socket_setNamedGroups_works() throws Exception {
+        TestSSLContext context = TestSSLContext.create();
+        final SSLSocket client = (SSLSocket) context.clientContext.getSocketFactory().createSocket(
+                context.host, context.port);
+        Conscrypt.setNamedGroups(client, new String[] {"P-384"});
+
+        // For the server, we don't set the named groups. P-384 should be
+        // enabled by default.
+        final SSLSocket server = (SSLSocket) context.serverSocket.accept();
+        Future<Void> s = runAsync(() -> {
+            server.startHandshake();
+            return null;
+        });
+        Future<Void> c = runAsync(() -> {
+            client.startHandshake();
+            return null;
+        });
+        s.get();
+        c.get();
+        // This must works even if sslParametersSupportsNamedGroups is false.
+        assertEquals("P-384", getCurveName(client));
+        assertEquals("P-384", getCurveName(server));
+        client.close();
+        server.close();
+        context.close();
+    }
+
+    @Test
+    public void socketFactory_setNamedGroups_works() throws Exception {
+        TestSSLContext context = TestSSLContext.create();
+        SSLSocketFactory clientSocketFactory = context.clientContext.getSocketFactory();
+        Conscrypt.setNamedGroups(clientSocketFactory, new String[] {"P-384"});
+
+        final SSLSocket client = (SSLSocket) context.clientContext.getSocketFactory().createSocket(
+                context.host, context.port);
+
+        // For the server, we don't set the named groups. P-384 should be
+        // enabled by default.
+        final SSLSocket server = (SSLSocket) context.serverSocket.accept();
+        Future<Void> s = runAsync(() -> {
+            server.startHandshake();
+            return null;
+        });
+        Future<Void> c = runAsync(() -> {
+            client.startHandshake();
+            return null;
+        });
+        s.get();
+        c.get();
+        // This must works even if sslParametersSupportsNamedGroups is false.
+        assertEquals("P-384", getCurveName(client));
+        assertEquals("P-384", getCurveName(server));
         client.close();
         server.close();
         context.close();
@@ -1181,9 +1421,13 @@ public class SSLSocketTest {
         } else {
             s.get();
             c.get();
-            // The defaults are used, and X25519 gets priority.
-            assertEquals("X25519", getCurveName(client));
-            assertEquals("X25519", getCurveName(server));
+            // The defaults are used, and X25519 or X25519MLKEM768 gets priority.
+            String clientCurve = getCurveName(client);
+            String serverCurve = getCurveName(server);
+            assertTrue("Curve is not X25519 or X25519MLKEM768: " + clientCurve,
+                       clientCurve.equals("X25519") || clientCurve.equals("X25519MLKEM768"));
+            assertTrue("Curve is not X25519 or X25519MLKEM768: " + serverCurve,
+                       serverCurve.equals("X25519") || serverCurve.equals("X25519MLKEM768"));
         }
         client.close();
         server.close();
@@ -1191,26 +1435,58 @@ public class SSLSocketTest {
     }
 
     @Test
-    public void handshake_namedGroupsProperty_failsIfAllValuesAreInvalid() throws Exception {
+    public void setNamedGroupsProperty_invalidValue_isIgnored() throws Exception {
+        // Set the property to a valid value.
+        System.setProperty("jdk.tls.namedGroups", "MLKEM1024");
+
+        {
+            TestSSLContext context = TestSSLContext.create();
+            final SSLSocket client =
+                    (SSLSocket) context.clientContext.getSocketFactory().createSocket(context.host,
+                                                                                      context.port);
+            final SSLSocket server = (SSLSocket) context.serverSocket.accept();
+            Future<Void> s = runAsync(() -> {
+                server.startHandshake();
+                return null;
+            });
+            Future<Void> c = runAsync(() -> {
+                client.startHandshake();
+                return null;
+            });
+            s.get();
+            c.get();
+            assertEquals("MLKEM1024", getCurveName(client));
+            assertEquals("MLKEM1024", getCurveName(server));
+            client.close();
+            server.close();
+            context.close();
+        }
+
+        // Now, set the property to an invalid value.
         System.setProperty("jdk.tls.namedGroups", "invalid,invalid2");
 
-        TestSSLContext context = TestSSLContext.create();
-        final SSLSocket client = (SSLSocket) context.clientContext.getSocketFactory().createSocket(
-                context.host, context.port);
-        final SSLSocket server = (SSLSocket) context.serverSocket.accept();
-        Future<Void> s = runAsync(() -> {
-            server.startHandshake();
-            return null;
-        });
-        Future<Void> c = runAsync(() -> {
-            client.startHandshake();
-            return null;
-        });
-        assertThrows(ExecutionException.class, s::get);
-        assertThrows(ExecutionException.class, c::get);
-        client.close();
-        server.close();
-        context.close();
+        {
+            TestSSLContext context = TestSSLContext.create();
+            final SSLSocket client =
+                    (SSLSocket) context.clientContext.getSocketFactory().createSocket(context.host,
+                                                                                      context.port);
+            final SSLSocket server = (SSLSocket) context.serverSocket.accept();
+            Future<Void> s = runAsync(() -> {
+                server.startHandshake();
+                return null;
+            });
+            Future<Void> c = runAsync(() -> {
+                client.startHandshake();
+                return null;
+            });
+            s.get();
+            c.get();
+            assertEquals("MLKEM1024", getCurveName(client));
+            assertEquals("MLKEM1024", getCurveName(server));
+            client.close();
+            server.close();
+            context.close();
+        }
     }
 
     @Test
@@ -1258,7 +1534,7 @@ public class SSLSocketTest {
     private List<Pair<String, SSLSocketFactory>> getSSLSocketFactoriesToTest()
             throws NoSuchAlgorithmException, KeyManagementException {
         List<Pair<String, SSLSocketFactory>> result = new ArrayList<>();
-        result.add(Pair.of("default", (SSLSocketFactory) SSLSocketFactory.getDefault()));
+        result.add(Pair.of("default", testSslContext.clientContext.getSocketFactory()));
         for (String sslContextProtocol : StandardNames.SSL_CONTEXT_PROTOCOLS_WITH_DEFAULT_CONFIG) {
             SSLContext sslContext = SSLContext.getInstance(sslContextProtocol);
             if (StandardNames.SSL_CONTEXT_PROTOCOLS_DEFAULT.equals(sslContextProtocol)) {
@@ -1382,7 +1658,7 @@ public class SSLSocketTest {
                 SSLContext.getDefault().getDefaultSSLParameters().getProtocols();
         for (final String protocol : supportedProtocols) {
             SSLSocketFactory factory = new DelegatingSSLSocketFactory(
-                    (SSLSocketFactory) SSLSocketFactory.getDefault()) {
+                    testSslContext.clientContext.getSocketFactory()) {
                 @Override
                 protected SSLSocket configureSocket(SSLSocket socket) {
                     socket.setEnabledProtocols(new String[] {protocol});

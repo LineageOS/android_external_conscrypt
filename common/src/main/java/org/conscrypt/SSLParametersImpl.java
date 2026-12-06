@@ -245,6 +245,9 @@ final class SSLParametersImpl implements Cloneable {
         this.echConfigList =
                 (sslParams.echConfigList == null) ? null : sslParams.echConfigList.clone();
         this.useSni = sslParams.useSni;
+        this.namedGroups = (sslParams.namedGroups == null) ? null : sslParams.namedGroups.clone();
+        this.sniMatchers = (sslParams.sniMatchers == null) ? null : new ArrayList<>(sslParams.sniMatchers);
+        this.algorithmConstraints = sslParams.algorithmConstraints;
     }
 
     /**
@@ -577,9 +580,9 @@ final class SSLParametersImpl implements Cloneable {
     private boolean isSniEnabledByDefault() {
         try {
             String enableSNI = System.getProperty("jsse.enableSNIExtension", "true");
-            if ("true".equalsIgnoreCase(enableSNI)) {
+            if (AddressUtils.asciiEqualsIgnoreCase(enableSNI, "true")) {
                 return true;
-            } else if ("false".equalsIgnoreCase(enableSNI)) {
+            } else if (AddressUtils.asciiEqualsIgnoreCase(enableSNI, "false")) {
                 return false;
             } else {
                 throw new RuntimeException(
@@ -881,8 +884,7 @@ final class SSLParametersImpl implements Cloneable {
         switch (getPolicy().getDomainEncryptionMode(hostname)) {
             case DISABLED:
                 return null;
-            case OPPORTUNISTIC:
-                return new EchOptions(echConfigList, /* enableGrease= */ false);
+            case OPPORTUNISTIC: // Fall through as opportunistic is being deprecated (b/450001346)
             case ENABLED:
                 return new EchOptions(echConfigList, /* enableGrease= */ true);
             case REQUIRED:

@@ -66,10 +66,12 @@ import javax.crypto.KeyAgreement;
 import javax.crypto.SecretKey;
 import javax.crypto.ShortBufferException;
 
+import tests.util.ServiceTester;
+
 /**
  * Tests for all registered Elliptic Curve Diffie-Hellman {@link KeyAgreement} providers.
- * @hide This class is not part of the Android public SDK API
  */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @RunWith(JUnit4.class)
 public class ECDHKeyAgreementTest {
     // BEGIN Android-Added: Allow access to deprecated BC algorithms.
@@ -474,7 +476,7 @@ public class ECDHKeyAgreementTest {
     }
 
     private static Provider[] getKeyAgreementProviders() {
-        Provider[] providers = Security.getProviders("KeyAgreement.ECDH");
+        Provider[] providers = ServiceTester.getProviders("KeyAgreement.ECDH");
         if (providers == null) {
             return new Provider[0];
         }
@@ -497,7 +499,7 @@ public class ECDHKeyAgreementTest {
     }
 
     private static Provider[] getKeyFactoryProviders() {
-        Provider[] providers = Security.getProviders("KeyFactory.EC");
+        Provider[] providers = ServiceTester.getProviders("KeyFactory.EC");
         if (providers == null) {
             return new Provider[0];
         }

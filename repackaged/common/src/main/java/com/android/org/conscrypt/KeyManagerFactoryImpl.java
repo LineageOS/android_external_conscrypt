@@ -37,8 +37,8 @@ import javax.net.ssl.ManagerFactoryParameters;
 /**
  * KeyManagerFactory implementation.
  * @see KeyManagerFactorySpi
- * @hide This class is not part of the Android public SDK API
  */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @Internal
 public class KeyManagerFactoryImpl extends KeyManagerFactorySpi {
     // source of key material
@@ -64,7 +64,7 @@ public class KeyManagerFactoryImpl extends KeyManagerFactorySpi {
             keyStore = KeyStore.getInstance(KeyStore.getDefaultType());
             String keyStoreName = System.getProperty("javax.net.ssl.keyStore");
             String keyStorePwd = null;
-            if (keyStoreName == null || keyStoreName.equalsIgnoreCase("NONE")
+            if (keyStoreName == null || AddressUtils.asciiEqualsIgnoreCase(keyStoreName, "NONE")
                 || keyStoreName.isEmpty()) {
                 try {
                     keyStore.load(null, null);

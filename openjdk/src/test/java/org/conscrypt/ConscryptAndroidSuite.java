@@ -16,7 +16,7 @@
 
 package org.conscrypt;
 
-import static org.conscrypt.TestUtils.installConscryptAsDefaultProvider;
+import static org.conscrypt.TestUtils.getConscryptProvider;
 
 import org.conscrypt.ct.SerializationTest;
 import org.conscrypt.ct.VerifierTest;
@@ -56,7 +56,15 @@ import org.conscrypt.javax.crypto.XdhKeyTest;
 import org.conscrypt.javax.net.ssl.KeyManagerFactoryTest;
 import org.conscrypt.javax.net.ssl.KeyStoreBuilderParametersTest;
 import org.conscrypt.javax.net.ssl.SNIHostNameTest;
+import org.conscrypt.javax.net.ssl.SSLContextTest;
+import org.conscrypt.javax.net.ssl.SSLEngineTest;
+import org.conscrypt.javax.net.ssl.SSLEngineVersionCompatibilityTest;
 import org.conscrypt.javax.net.ssl.SSLParametersTest;
+import org.conscrypt.javax.net.ssl.SSLServerSocketTest;
+import org.conscrypt.javax.net.ssl.SSLSessionContextTest;
+import org.conscrypt.javax.net.ssl.SSLSessionTest;
+import org.conscrypt.javax.net.ssl.SSLSocketTest;
+import org.conscrypt.javax.net.ssl.SslEngineAndSocketResumptionTest;
 import org.conscrypt.javax.net.ssl.X509KeyManagerTest;
 import org.conscrypt.metrics.CipherSuiteTest;
 import org.conscrypt.metrics.OptionalMethodTest;
@@ -64,6 +72,11 @@ import org.conscrypt.metrics.ProtocolTest;
 import org.junit.BeforeClass;
 import org.junit.runner.RunWith;
 import org.junit.runners.Suite;
+
+import java.security.Provider;
+import java.security.Security;
+
+import tests.util.ServiceTester;
 
 @RunWith(Suite.class)
 @Suite.SuiteClasses({
@@ -87,10 +100,12 @@ import org.junit.runners.Suite;
         MlDsaTest.class,
         NativeCryptoArgTest.class,
         NativeCryptoTest.class,
+        NativeSslTest.class,
         NativeRefTest.class,
         NativeSslSessionTest.class,
         OpenSSLKeyTest.class,
         OpenSSLX509CertificateTest.class,
+        SignatureThreadMisuseTest.class,
         SSLUtilsTest.class,
         SlhDsaTest.class,
         TestSessionBuilderTest.class,
@@ -144,13 +159,23 @@ import org.junit.runners.Suite;
         ProtocolTest.class,
         ScryptTest.class,
         SNIHostNameTest.class,
+        SSLContextTest.class,
+        SSLEngineTest.class,
+        SSLEngineVersionCompatibilityTest.class,
         SSLParametersTest.class,
+        SSLServerSocketTest.class,
+        SSLSessionContextTest.class,
+        SSLSessionTest.class,
+        SSLSocketTest.class,
+        SslEngineAndSocketResumptionTest.class,
         VeryBasicHttpServerTest.class,
         X509KeyManagerTest.class,
 })
 public class ConscryptAndroidSuite {
     @BeforeClass
-    public static void setupStatic() {
-        installConscryptAsDefaultProvider();
+    public static void setupStatic() throws Exception {
+        Provider conscryptProvider = getConscryptProvider();
+        Security.insertProviderAt(conscryptProvider, 1);
+        ServiceTester.setProviders(new Provider[] {conscryptProvider});
     }
 }

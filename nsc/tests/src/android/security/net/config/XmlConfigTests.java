@@ -19,12 +19,8 @@ package android.security.net.config;
 import static android.security.NetworkSecurityPolicy.DOMAIN_ENCRYPTION_MODE_DISABLED;
 import static android.security.NetworkSecurityPolicy.DOMAIN_ENCRYPTION_MODE_ENABLED;
 import static android.security.NetworkSecurityPolicy.DOMAIN_ENCRYPTION_MODE_OPPORTUNISTIC;
-import static android.security.net.config.NetworkSecurityConfig.defaultDomainEncryptionMode;
+import static android.security.NetworkSecurityPolicy.DOMAIN_ENCRYPTION_MODE_REQUIRED;
 
-import static com.android.org.conscrypt.net.flags.Flags.FLAG_CERTIFICATE_TRANSPARENCY_DEFAULT_ENABLED;
-import static com.android.org.conscrypt.net.flags.Flags.FLAG_ENCRYPTED_CLIENT_HELLO_PLATFORM;
-
-import static libcore.net.NetworkSecurityPolicy.CERTIFICATE_TRANSPARENCY_REASON_APP_OPT_IN;
 import static libcore.net.NetworkSecurityPolicy.CERTIFICATE_TRANSPARENCY_REASON_SDK_TARGET_DEFAULT_ENABLED;
 
 import static org.junit.Assert.assertEquals;
@@ -37,8 +33,6 @@ import static org.junit.Assert.fail;
 import android.compat.testing.PlatformCompatChangeRule;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
-import android.platform.test.annotations.RequiresFlagsDisabled;
-import android.platform.test.annotations.RequiresFlagsEnabled;
 import android.platform.test.flag.junit.CheckFlagsRule;
 import android.platform.test.flag.junit.DeviceFlagsValueProvider;
 
@@ -91,7 +85,6 @@ public class XmlConfigTests {
         assertNotNull(config);
         // Check defaults.
         assertFalse(config.isCleartextTrafficPermitted());
-        assertFalse(config.isHstsEnforced());
         assertFalse(config.getTrustAnchors().isEmpty());
         PinSet pinSet = config.getPins();
         assertTrue(pinSet.pins.isEmpty());
@@ -112,7 +105,6 @@ public class XmlConfigTests {
         assertNotNull(config);
         // Check defaults.
         assertFalse(config.isCleartextTrafficPermitted());
-        assertFalse(config.isHstsEnforced());
         assertTrue(config.getTrustAnchors().isEmpty());
         PinSet pinSet = config.getPins();
         assertTrue(pinSet.pins.isEmpty());
@@ -132,14 +124,12 @@ public class XmlConfigTests {
         assertNotNull(config);
         // Check defaults.
         assertFalse(config.isCleartextTrafficPermitted());
-        assertFalse(config.isHstsEnforced());
         assertTrue(config.getTrustAnchors().isEmpty());
         PinSet pinSet = config.getPins();
         assertTrue(pinSet.pins.isEmpty());
         // Check android.com.
         config = appConfig.getConfigForHostname("android.com");
         assertFalse(config.isCleartextTrafficPermitted());
-        assertFalse(config.isHstsEnforced());
         assertFalse(config.getTrustAnchors().isEmpty());
         pinSet = config.getPins();
         assertTrue(pinSet.pins.isEmpty());
@@ -234,7 +224,6 @@ public class XmlConfigTests {
         assertTrue(appConfig.hasPerDomainConfigs());
         NetworkSecurityConfig config = appConfig.getConfigForHostname("android.com");
         assertFalse(config.isCleartextTrafficPermitted());
-        assertFalse(config.isHstsEnforced());
         assertFalse(config.getTrustAnchors().isEmpty());
         PinSet pinSet = config.getPins();
         assertTrue(pinSet.pins.isEmpty());
@@ -288,7 +277,6 @@ public class XmlConfigTests {
         ApplicationConfig appConfig = new ApplicationConfig(source);
         assertFalse(appConfig.hasPerDomainConfigs());
         NetworkSecurityConfig config = appConfig.getConfigForHostname("");
-        assertTrue(config.isHstsEnforced());
         assertFalse(config.isCleartextTrafficPermitted());
     }
 
@@ -300,7 +288,6 @@ public class XmlConfigTests {
         // Check android.com.
         NetworkSecurityConfig config = appConfig.getConfigForHostname("android.com");
         assertFalse(config.isCleartextTrafficPermitted());
-        assertFalse(config.isHstsEnforced());
         assertEquals(2, config.getTrustAnchors().size());
         // Try connections.
         SSLContext context = TestUtils.getSSLContext(source);
@@ -318,7 +305,6 @@ public class XmlConfigTests {
         // Check android.com.
         NetworkSecurityConfig config = appConfig.getConfigForHostname("android.com");
         assertFalse(config.isCleartextTrafficPermitted());
-        assertFalse(config.isHstsEnforced());
         assertEquals(2, config.getTrustAnchors().size());
         // Try connections.
         SSLContext context = TestUtils.getSSLContext(source);
@@ -600,7 +586,6 @@ public class XmlConfigTests {
     }
 
     @Test
-    @RequiresFlagsEnabled(FLAG_CERTIFICATE_TRANSPARENCY_DEFAULT_ENABLED)
     public void getCertificateTransparencyVerificationReason_post37_isSdkTargetDefaultEnabled()
             throws Exception {
         XmlConfigSource source =
@@ -608,17 +593,6 @@ public class XmlConfigTests {
         ApplicationConfig appConfig = new ApplicationConfig(source);
 
         assertEquals(CERTIFICATE_TRANSPARENCY_REASON_SDK_TARGET_DEFAULT_ENABLED,
-                     appConfig.getCertificateTransparencyVerificationReason(""));
-    }
-
-    @Test
-    @RequiresFlagsDisabled(FLAG_CERTIFICATE_TRANSPARENCY_DEFAULT_ENABLED)
-    public void getCertificateTransparencyVerificationReason_pre37_isAppOptIn() throws Exception {
-        XmlConfigSource source =
-                new XmlConfigSource(mContext, R.xml.ct_domains, TestUtils.makeApplicationInfo());
-        ApplicationConfig appConfig = new ApplicationConfig(source);
-
-        assertEquals(CERTIFICATE_TRANSPARENCY_REASON_APP_OPT_IN,
                      appConfig.getCertificateTransparencyVerificationReason(""));
     }
 
@@ -641,7 +615,6 @@ public class XmlConfigTests {
     }
 
     @Test
-    @RequiresFlagsEnabled(FLAG_ENCRYPTED_CLIENT_HELLO_PLATFORM)
     public void testDomainEncryptionBaseConfig_returnsSpecifiedValue() throws Exception {
         XmlConfigSource source = new XmlConfigSource(mContext, R.xml.domain_encryption_base_config,
                                                      TestUtils.makeApplicationInfo());
@@ -654,7 +627,6 @@ public class XmlConfigTests {
     }
 
     @Test
-    @RequiresFlagsEnabled(FLAG_ENCRYPTED_CLIENT_HELLO_PLATFORM)
     public void testDomainEncryptionDomainConfig_returnsSpecifiedValues() throws Exception {
         XmlConfigSource source = new XmlConfigSource(
                 mContext, R.xml.domain_encryption_domain_config, TestUtils.makeApplicationInfo());
@@ -667,22 +639,20 @@ public class XmlConfigTests {
         assertEquals(DOMAIN_ENCRYPTION_MODE_DISABLED, config.getDomainEncryptionMode());
 
         // Assert domain config settings
-        config = appConfig.getConfigForHostname("android.com");
+        // This has been explicitly set to the deprecated OPPORTUNISTIC value.
+        config = appConfig.getConfigForHostname("opportunistic.android.com");
         assertEquals(DOMAIN_ENCRYPTION_MODE_OPPORTUNISTIC, config.getDomainEncryptionMode());
 
-        config = appConfig.getConfigForHostname("enabled.android.com");
+        config = appConfig.getConfigForHostname("android.com");
         assertEquals(DOMAIN_ENCRYPTION_MODE_ENABLED, config.getDomainEncryptionMode());
 
-        // TODO(b/476104302): update this assert once we have added back in support for required.
-        // Ensure that even with "required" set, we fall back to opportunistic at this point.
         config = appConfig.getConfigForHostname("required.android.com");
-        assertEquals(DOMAIN_ENCRYPTION_MODE_OPPORTUNISTIC, config.getDomainEncryptionMode());
+        assertEquals(DOMAIN_ENCRYPTION_MODE_REQUIRED, config.getDomainEncryptionMode());
     }
 
     @Test
-    @RequiresFlagsEnabled(FLAG_ENCRYPTED_CLIENT_HELLO_PLATFORM)
     @EnableCompatChanges({NetworkSecurityConfig.ENABLE_DEFAULT_ENCRYPTED_CLIENT_HELLO})
-    public void testDomainEncryptionInvalidValues_enabledAppCompat_returnsDefaultOpportunisticMode()
+    public void testDomainEncryptionInvalidValues_enabledAppCompat_returnsDefaultEnabledMode()
             throws Exception {
         XmlConfigSource source = new XmlConfigSource(mContext, R.xml.domain_encryption_invalid,
                                                      TestUtils.makeApplicationInfo());
@@ -692,21 +662,20 @@ public class XmlConfigTests {
         assertNotNull(config);
 
         // Assert default base config setting
-        assertEquals(DOMAIN_ENCRYPTION_MODE_OPPORTUNISTIC, config.getDomainEncryptionMode());
+        assertEquals(DOMAIN_ENCRYPTION_MODE_ENABLED, config.getDomainEncryptionMode());
 
         // Assert domain config settings
         config = appConfig.getConfigForHostname("android.com");
-        assertEquals(DOMAIN_ENCRYPTION_MODE_OPPORTUNISTIC, config.getDomainEncryptionMode());
+        assertEquals(DOMAIN_ENCRYPTION_MODE_ENABLED, config.getDomainEncryptionMode());
 
         config = appConfig.getConfigForHostname("whitespace.android.com");
-        assertEquals(DOMAIN_ENCRYPTION_MODE_OPPORTUNISTIC, config.getDomainEncryptionMode());
+        assertEquals(DOMAIN_ENCRYPTION_MODE_ENABLED, config.getDomainEncryptionMode());
 
         config = appConfig.getConfigForHostname("capitalized.android.com");
-        assertEquals(DOMAIN_ENCRYPTION_MODE_OPPORTUNISTIC, config.getDomainEncryptionMode());
+        assertEquals(DOMAIN_ENCRYPTION_MODE_ENABLED, config.getDomainEncryptionMode());
     }
 
     @Test
-    @RequiresFlagsEnabled(FLAG_ENCRYPTED_CLIENT_HELLO_PLATFORM)
     @DisableCompatChanges({NetworkSecurityConfig.ENABLE_DEFAULT_ENCRYPTED_CLIENT_HELLO})
     public void testDomainEncryptionInvalidValues_disabledAppCompat_returnsDefaultDisabledMode()
             throws Exception {

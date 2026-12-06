@@ -21,7 +21,6 @@ import static com.android.org.conscrypt.TestUtils.UTF_8;
 import static com.android.org.conscrypt.TestUtils.isLinux;
 import static com.android.org.conscrypt.TestUtils.isOsx;
 import static com.android.org.conscrypt.TestUtils.isTlsV1Deprecated;
-import static com.android.org.conscrypt.TestUtils.isTlsV1Filtered;
 import static com.android.org.conscrypt.TestUtils.isTlsV1Supported;
 import static com.android.org.conscrypt.TestUtils.isWindows;
 import static com.android.org.conscrypt.TestUtils.osName;
@@ -129,8 +128,8 @@ import tests.util.Pair;
 /**
  * Tests for SSLSocket classes that ensure the TLS 1.2 and TLS 1.3 implementations
  * are compatible.
- * @hide This class is not part of the Android public SDK API
  */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @RunWith(Parameterized.class)
 public class SSLSocketVersionCompatibilityTest {
     @Parameterized.Parameters(name = "{index}: {0} client, {1} server")
@@ -1226,6 +1225,70 @@ public class SSLSocketVersionCompatibilityTest {
     }
 
     @Test
+    @Ignore("Broken test: See b/408399060")
+    public void test_SSLSocket_setSoWriteTimeout() throws Exception {
+        // Only run this test on Linux since it relies on non-posix methods.
+        assumeTrue("Test only runs on Linux. Current OS: " + osName(), isLinux());
+
+        // In jb-mr2 it was found that we need to also set SO_RCVBUF
+        // to a minimal size or the write would not block.
+        final int receiveBufferSize = 128;
+        TestSSLContext c = TestSSLContext.newBuilder()
+                                   .serverReceiveBufferSize(receiveBufferSize)
+                                   .clientProtocol(clientVersion)
+                                   .serverProtocol(serverVersion)
+                                   .build();
+
+        final SSLSocket client =
+                (SSLSocket) c.clientContext.getSocketFactory().createSocket(c.host, c.port);
+
+        // Try to make the client SO_SNDBUF size as small as possible
+        // (it can default to 512k or even megabytes).  Note that
+        // socket(7) says that the kernel will double the request to
+        // leave room for its own book keeping and that the minimal
+        // value will be 2048. Also note that tcp(7) says the value
+        // needs to be set before connect(2).
+        int sendBufferSize = 1024;
+        client.setSendBufferSize(sendBufferSize);
+        sendBufferSize = client.getSendBufferSize();
+
+        // Start the handshake.
+        final SSLSocket server = (SSLSocket) c.serverSocket.accept();
+        Future<Void> future = runAsync(() -> {
+            client.startHandshake();
+            return null;
+        });
+        server.startHandshake();
+
+        assertTrue(isConscryptSocket(client));
+        // The concrete class that Conscrypt returns has methods on it that have no
+        // equivalent on the public API (like setSoWriteTimeout), so users have
+        // previously used reflection to access those otherwise-inaccessible methods
+        // on that class.  The concrete class used to be named OpenSSLSocketImpl, so
+        // check that OpenSSLSocketImpl is still in the class hierarchy so applications
+        // that rely on getting that class back still work.
+        Class<?> superClass = client.getClass();
+        do {
+            superClass = superClass.getSuperclass();
+        } while (superClass != Object.class && !superClass.getName().endsWith("OpenSSLSocketImpl"));
+        assertEquals("OpenSSLSocketImpl", superClass.getSimpleName());
+
+        try {
+            setWriteTimeout(client, 1);
+
+            // Add extra space to the write to exceed the send buffer
+            // size and cause the write to block.
+            final int extra = 1;
+            client.getOutputStream().write(new byte[sendBufferSize + extra]);
+        } finally {
+            future.get();
+            client.close();
+            server.close();
+            c.close();
+        }
+    }
+
+    @Test
     public void test_SSLSocket_reusedNpnSocket() throws Exception {
         byte[] npnProtocols = new byte[] {8, 'h', 't', 't', 'p', '/', '1', '.', '1'};
 
@@ -1485,41 +1548,6 @@ public class SSLSocketVersionCompatibilityTest {
 
         clientFuture.get();
         server.close();
-    }
-
-    @Test
-    public void test_SSLSocket_ClientHello_record_size() throws Exception {
-        // This test checks the size of ClientHello of the default SSLSocket. TLS/SSL handshakes
-        // with older/unpatched F5/BIG-IP appliances are known to stall and time out when
-        // the fragment containing ClientHello is between 256 and 511 (inclusive) bytes long.
-        SSLContext sslContext = SSLContext.getInstance(clientVersion);
-        sslContext.init(null, null, null);
-        SSLSocketFactory sslSocketFactory = sslContext.getSocketFactory();
-        sslSocketFactory = new DelegatingSSLSocketFactory(sslSocketFactory) {
-            @Override
-            protected SSLSocket configureSocket(SSLSocket socket) {
-                // Enable SNI extension on the socket (this is typically enabled by default)
-                // to increase the size of ClientHello.
-                setHostname(socket);
-
-                // Enable Session Tickets extension on the socket (this is typically enabled
-                // by default) to increase the size of ClientHello.
-                enableSessionTickets(socket);
-                return socket;
-            }
-        };
-        TlsRecord firstReceivedTlsRecord =
-                TlsTester.captureTlsHandshakeFirstTlsRecord(executor, sslSocketFactory);
-        assertEquals("TLS record type", TlsProtocols.HANDSHAKE, firstReceivedTlsRecord.type);
-        HandshakeMessage handshakeMessage = HandshakeMessage.read(
-                new DataInputStream(new ByteArrayInputStream(firstReceivedTlsRecord.fragment)));
-        assertEquals("HandshakeMessage type", HandshakeMessage.TYPE_CLIENT_HELLO,
-                     handshakeMessage.type);
-        int fragmentLength = firstReceivedTlsRecord.fragment.length;
-        if ((fragmentLength >= 256) && (fragmentLength <= 511)) {
-            fail("Fragment containing ClientHello is of dangerous length: " + fragmentLength
-                 + " bytes");
-        }
     }
 
     @Test

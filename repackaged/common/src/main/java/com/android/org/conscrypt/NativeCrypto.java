@@ -60,8 +60,8 @@ import javax.security.auth.x500.X500Principal;
  * <a
  * href="https://github.com/google/error-prone/blob/master/docs/bugpattern/UnsafeFinalization.md">this</a>
  * for more details.
- * @hide This class is not part of the Android public SDK API
  */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @Internal
 public final class NativeCrypto {
     // --- OpenSSL library initialization --------------------------------------
@@ -91,6 +91,12 @@ public final class NativeCrypto {
     }
 
     // --- DSA/RSA public/private key handling functions -----------------------
+
+    static native byte[] wrap_RSA_private_key_pkcs8(byte[] rawKeyBytes);
+    static native byte[] wrap_RSA_public_key_x509(byte[] rawKeyBytes);
+
+    static native byte[] unwrap_RSA_private_key_pkcs8(byte[] rawKeyBytes);
+    static native byte[] unwrap_RSA_public_key_x509(byte[] rawKeyBytes);
 
     @android.compat.annotation.UnsupportedAppUsage
     @FastNative
@@ -193,6 +199,14 @@ public final class NativeCrypto {
 
     // --- EC functions --------------------------
 
+    static native byte[] wrap_EC_private_key_pkcs8(byte[] rawKeyBytes);
+
+    static native byte[] wrap_EC_public_key_x509(byte[] rawKeyBytes, String curveName);
+
+    static native byte[] unwrap_EC_private_key_pkcs8(byte[] rawKeyBytes);
+
+    static native byte[] unwrap_EC_public_key_x509(byte[] rawKeyBytes);
+
     @FastNative
     static native long EVP_PKEY_new_EC_KEY(NativeRef.EC_GROUP groupRef,
                                            NativeRef.EC_POINT pubkeyRef, byte[] privkey);
@@ -262,6 +276,10 @@ public final class NativeCrypto {
     @FastNative
     static native int ECDSA_verify(byte[] data, int dataLen, byte[] sig, NativeRef.EVP_PKEY pkey);
 
+    // --- MLDSA44 --------------------------------------------------------------
+
+    @FastNative static native byte[] MLDSA44_public_key_from_seed(byte[] privateKeySeed);
+
     // --- MLDSA65 --------------------------------------------------------------
 
     @FastNative static native byte[] MLDSA65_public_key_from_seed(byte[] privateKeySeed);
@@ -278,8 +296,16 @@ public final class NativeCrypto {
     static native byte[] SLHDSA_SHA2_128S_sign(byte[] data, int dataLen, byte[] privateKey);
 
     @FastNative
+    static native byte[] SLHDSA_SHA2_128S_prehash_sign(byte[] data, int dataLen, int hashNid,
+                                                       byte[] privateKey);
+
+    @FastNative
     static native int SLHDSA_SHA2_128S_verify(byte[] data, int dataLen, byte[] sig,
                                               byte[] publicKey);
+
+    @FastNative
+    static native int SLHDSA_SHA2_128S_prehash_verify(byte[] data, int dataLen, byte[] sig,
+                                                      int hashNid, byte[] publicKey);
 
     // --- Curve25519 --------------
 
@@ -293,7 +319,12 @@ public final class NativeCrypto {
 
     // --- X-Wing --------------
 
-    static native byte[] XWING_public_key_from_seed(byte[] privateKeySeed);
+    public static native byte[] XWING_public_key_from_seed(byte[] privateKeySeed);
+
+    // --- ML-KEM --------------
+
+    static native byte[] MLKEM768_public_key_from_seed(byte[] privateKeySeed);
+    static native byte[] MLKEM1024_public_key_from_seed(byte[] privateKeySeed);
 
     // --- Message digest functions --------------
 
@@ -413,6 +444,8 @@ public final class NativeCrypto {
     @FastNative
     static native void EVP_PKEY_CTX_set_rsa_oaep_label(long ctx, byte[] label)
             throws InvalidAlgorithmParameterException;
+
+    static native void EVP_PKEY_CTX_set1_signature_context_string(long ctx, byte[] contextString);
 
     // --- Block ciphers -------------------------------------------------------
 
@@ -584,7 +617,8 @@ public final class NativeCrypto {
 
     // --- RAND ----------------------------------------------------------------
 
-    @android.compat.annotation.UnsupportedAppUsage static native void RAND_bytes(byte[] output);
+    @android.compat.annotation.UnsupportedAppUsage
+    public static native void RAND_bytes(byte[] output);
 
     // --- X509_NAME -----------------------------------------------------------
 
@@ -948,7 +982,22 @@ public final class NativeCrypto {
      */
     @FastNative static native String asn1_read_oid(long cbsRef) throws IOException;
 
-    /** Returns whether or not the given reference has been read completely. */
+    /**
+     * Returns an ASN.1 OID in dotted-decimal notation (eg, "1.3.14.3.2.26" for SHA-1) from the
+     * given reference even if it's not registered in BoringSSL.
+     */
+    static native String asn1_read_oid_raw(long cbsRef) throws IOException;
+
+    /**
+     * Parses an ASN.1 BIT STRING and returns its payload checking that the unused bits
+     * padding byte matches the expected value. Used for Composite ML-DSA keys.
+     */
+    static native byte[] asn1_read_bitstring_payload(long cbsRef, int expectedUnusedBits)
+            throws IOException;
+
+    /**
+     * Returns whether or not the given reference has been read completely.
+     */
     @FastNative static native boolean asn1_read_is_empty(long cbsRef);
 
     /**
@@ -986,7 +1035,14 @@ public final class NativeCrypto {
     @FastNative
     static native void asn1_write_octetstring(long cbbRef, byte[] data) throws IOException;
 
-    /** Writes the given value into the given reference as an ASN.1-encoded integer. */
+    /**
+     * Writes the given data into the given reference as an ASN.1-encoded bit string with 0 padding.
+     */
+    static native void asn1_write_bitstring(long cbbRef, byte[] data) throws IOException;
+
+    /**
+     * Writes the given value into the given reference as an ASN.1-encoded integer.
+     */
     @FastNative static native void asn1_write_uint64(long cbbRef, long value) throws IOException;
 
     /** Writes a NULL value into the given reference. */
@@ -994,6 +1050,12 @@ public final class NativeCrypto {
 
     /** Writes the given OID (which must be in dotted-decimal notation) into the given reference. */
     @FastNative static native void asn1_write_oid(long cbbRef, String oid) throws IOException;
+
+    /**
+     * Writes the given OID (which must be in dotted-decimal notation) into the given reference
+     * even if it's not registered in BoringSSL.
+     */
+    static native void asn1_write_oid_raw(long cbbRef, String oid) throws IOException;
 
     /**
      * Flushes the given reference, invalidating any child references and completing their
@@ -1226,17 +1288,6 @@ public final class NativeCrypto {
 
     @FastNative
     static native long SSL_new(long ssl_ctx, AbstractSessionContext holder) throws SSLException;
-
-    @FastNative
-    static native void SSL_enable_tls_channel_id(long ssl, NativeSsl ssl_holder)
-            throws SSLException;
-
-    @FastNative
-    static native byte[] SSL_get_tls_channel_id(long ssl, NativeSsl ssl_holder) throws SSLException;
-
-    @FastNative
-    static native void SSL_set1_tls_channel_id(long ssl, NativeSsl ssl_holder,
-                                               NativeRef.EVP_PKEY pkey);
 
     /**
      * Sets the local certificates and private key.
@@ -1535,10 +1586,6 @@ public final class NativeCrypto {
 
     @FastNative static native String SSL_get_servername(long ssl, NativeSsl ssl_holder);
 
-    static native void SSL_do_handshake(long ssl, NativeSsl ssl_holder, FileDescriptor fd,
-                                        SSLHandshakeCallbacks shc, int timeoutMillis)
-            throws SSLException, SocketTimeoutException, CertificateException;
-
     @FastNative public static native String SSL_get_current_cipher(long ssl, NativeSsl ssl_holder);
 
     @FastNative public static native String SSL_get_version(long ssl, NativeSsl ssl_holder);
@@ -1547,27 +1594,12 @@ public final class NativeCrypto {
 
     public static native String SSL_get_curve_name(long ssl, NativeSsl sslHolder);
 
-    /** Returns the peer certificate chain. */
+    /**
+     * Returns the peer certificate chain.
+     */
     @FastNative static native byte[][] SSL_get0_peer_certificates(long ssl, NativeSsl ssl_holder);
 
-    /**
-     * Reads with the native SSL_read function from the encrypted data stream
-     *
-     * @return -1 if error or the end of the stream is reached.
-     */
-    static native int SSL_read(long ssl, NativeSsl ssl_holder, FileDescriptor fd,
-                               SSLHandshakeCallbacks shc, byte[] b, int off, int len,
-                               int readTimeoutMillis) throws IOException;
-
-    /** Writes with the native SSL_write function to the encrypted data stream. */
-    static native void SSL_write(long ssl, NativeSsl ssl_holder, FileDescriptor fd,
-                                 SSLHandshakeCallbacks shc, byte[] b, int off, int len,
-                                 int writeTimeoutMillis) throws IOException;
-
     @FastNative static native void SSL_interrupt(long ssl, NativeSsl ssl_holder);
-
-    static native void SSL_shutdown(long ssl, NativeSsl ssl_holder, FileDescriptor fd,
-                                    SSLHandshakeCallbacks shc) throws IOException;
 
     @FastNative static native int SSL_get_shutdown(long ssl, NativeSsl ssl_holder);
 
@@ -1654,7 +1686,8 @@ public final class NativeCrypto {
          *
          * @throws IOException if there was an error during certificate selection.
          */
-        @SuppressWarnings("unused") void serverCertificateRequested() throws IOException;
+        @SuppressWarnings("unused")
+        void serverCertificateRequested(int[] signatureAlgs) throws IOException;
 
         /**
          * Gets the key to be used in client mode for this connection in Pre-Shared Key (PSK) key

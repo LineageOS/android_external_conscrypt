@@ -58,26 +58,46 @@ import java.util.concurrent.ThreadFactory;
 
 /**
  * Implements logging for Conscrypt metrics.
- * @hide This class is not part of the Android public SDK API
  */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @Internal
 public final class StatsLogImpl implements StatsLog {
+    // The queue capacity is capped to prevent memory exhaustion if logging requests
+    // flood in faster than the background thread can process them.
+    private static final int QUEUE_CAPACITY = 100;
+
     private final BlockingQueue<Runnable> logQueue;
     private final ExecutorService writerThreadExecutor;
-    private boolean running = false;
+
+    /**
+     * Initialization-on-demand holder idiom.
+     * Thread-safe and lazy. Crucial to avoid spawning the writer thread while
+     * running in the Zygote process, as thread creation in Zygote is forbidden
+     * and causes crashes/deadlocks after fork.
+     */
+    private static class Holder {
+        private static final StatsLogImpl INSTANCE = new StatsLogImpl();
+    }
 
     private StatsLogImpl() {
-        this.logQueue = new LinkedBlockingQueue<>(100);
+        this.logQueue = new LinkedBlockingQueue<>(QUEUE_CAPACITY);
         this.writerThreadExecutor =
                 Executors.newSingleThreadExecutor(new LowPriorityThreadFactory());
         startWriterThread();
     }
+
+    /**
+     * Returns the singleton instance of StatsLogImpl.
+     * Using a singleton ensures all logging requests from various connections
+     * are funneled into a single shared queue and processed by a single background thread,
+     * conserving system resources.
+     */
     public static StatsLog getInstance() {
-        return new StatsLogImpl();
+        return Holder.INSTANCE;
     }
 
     public void stop() {
-        running = false;
+        // shutdownNow() sends an interrupt to the running thread
         writerThreadExecutor.shutdownNow();
         try {
             writerThreadExecutor.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS);
@@ -88,21 +108,27 @@ public final class StatsLogImpl implements StatsLog {
 
     private void startWriterThread() {
         writerThreadExecutor.execute(() -> {
-            while (running) {
-                try {
-                    // Blocks until a log task is available
+            try {
+                // Loop until the thread is interrupted
+                while (!Thread.currentThread().isInterrupted()) {
+                    // Blocks until a log task is available.
+                    // If interrupted while blocking, it throws InterruptedException.
                     Runnable logTask = logQueue.take();
-                    logTask.run(); // Execute the specific ConscryptStatsLog.write() call
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    running = false;
-                }
-            }
-            // Process remaining logs
-            while (!logQueue.isEmpty()) {
-                Runnable logTask = logQueue.poll();
-                if (logTask != null) {
                     logTask.run();
+                }
+            } catch (InterruptedException e) {
+                // Thread was interrupted while blocking in take(). Allow it to exit the loop.
+            } finally {
+                // TRADEOFF: We drain the queue on shutdown to ensure best-effort delivery
+                // of the remaining metrics (crucial for unit/integration test stability).
+                // However, this can delay shutdown by up to the executor's termination timeout
+                // (5 seconds) if the log tasks block. In production, the OS usually terminates
+                // the process abruptly (SIGKILL), so this delay only affects clean teardowns.
+                while (!logQueue.isEmpty()) {
+                    Runnable logTask = logQueue.poll();
+                    if (logTask != null) {
+                        logTask.run();
+                    }
                 }
             }
         });
@@ -182,16 +208,19 @@ public final class StatsLogImpl implements StatsLog {
             || store.getState() == LogStore.State.MALFORMED) {
             write(CERTIFICATE_TRANSPARENCY_VERIFICATION_REPORTED,
                   CERTIFICATE_TRANSPARENCY_VERIFICATION_REPORTED__RESULT__RESULT_FAIL_OPEN_NO_LOG_LIST_AVAILABLE,
-                  reason.getId(), 0, 0, 0, 0, 0, 0, getUid());
+                  reason.getId(), store.getCompatVersion(), store.getMajorVersion(),
+                  store.getMinorVersion(), 0, 0, 0, getUid(), store.getTimestamp());
         } else if (store.getState() == LogStore.State.NON_COMPLIANT) {
             write(CERTIFICATE_TRANSPARENCY_VERIFICATION_REPORTED,
                   CERTIFICATE_TRANSPARENCY_VERIFICATION_REPORTED__RESULT__RESULT_FAIL_OPEN_LOG_LIST_NOT_COMPLIANT,
-                  reason.getId(), 0, 0, 0, 0, 0, 0, getUid());
+                  reason.getId(), store.getCompatVersion(), store.getMajorVersion(),
+                  store.getMinorVersion(), 0, 0, 0, getUid(), store.getTimestamp());
         } else if (store.getState() == LogStore.State.COMPLIANT) {
             int comp = policyComplianceToMetrics(result, compliance);
             write(CERTIFICATE_TRANSPARENCY_VERIFICATION_REPORTED, comp, reason.getId(),
                   store.getCompatVersion(), store.getMajorVersion(), store.getMinorVersion(),
-                  result.numCertSCTs(), result.numOCSPSCTs(), result.numTlsSCTs(), getUid());
+                  result.numCertSCTs(), result.numOCSPSCTs(), result.numTlsSCTs(), getUid(),
+                  store.getTimestamp());
         }
     }
 
@@ -272,10 +301,11 @@ public final class StatsLogImpl implements StatsLog {
 
     private void write(int atomId, int verificationResult, int verificationReason,
                        int policyCompatVersion, int majorVersion, int minorVersion,
-                       int numEmbeddedScts, int numOcspScts, int numTlsScts, int uid) {
+                       int numEmbeddedScts, int numOcspScts, int numTlsScts, int uid,
+                       long logListTimestampMillis) {
         ConscryptStatsLog.write(atomId, verificationResult, verificationReason, policyCompatVersion,
                                 majorVersion, minorVersion, numEmbeddedScts, numOcspScts,
-                                numTlsScts, uid);
+                                numTlsScts, uid, logListTimestampMillis);
     }
 
     private void write(int atomId, int origin, int index, int uid) {

@@ -259,6 +259,16 @@ final public class Platform {
         // TODO: figure this out on the RI
     }
 
+    public static void setSSLParameters(SSLParameters params, SSLParametersImpl impl) {
+        if (JAVA_VERSION >= 9) {
+            Java9PlatformUtil.setSSLParameters(params, impl);
+        } else if (JAVA_VERSION >= 8) {
+            Java8PlatformUtil.setSSLParameters(params, impl);
+        } else {
+            impl.setEndpointIdentificationAlgorithm(params.getEndpointIdentificationAlgorithm());
+        }
+    }
+
     static void setSSLParameters(SSLParameters params, SSLParametersImpl impl,
                                  AbstractConscryptSocket socket) {
         if (JAVA_VERSION >= 9) {
@@ -267,6 +277,16 @@ final public class Platform {
             Java8PlatformUtil.setSSLParameters(params, impl, socket);
         } else {
             impl.setEndpointIdentificationAlgorithm(params.getEndpointIdentificationAlgorithm());
+        }
+    }
+
+    public static void getSSLParameters(SSLParameters params, SSLParametersImpl impl) {
+        if (JAVA_VERSION >= 9) {
+            Java9PlatformUtil.getSSLParameters(params, impl);
+        } else if (JAVA_VERSION >= 8) {
+            Java8PlatformUtil.getSSLParameters(params, impl);
+        } else {
+            params.setEndpointIdentificationAlgorithm(impl.getEndpointIdentificationAlgorithm());
         }
     }
 
@@ -436,68 +456,6 @@ final public class Platform {
         return new ConscryptEngineSocket(socket, hostname, port, autoClose, sslParameters);
     }
 
-    static ConscryptFileDescriptorSocket createFileDescriptorSocket(SSLParametersImpl sslParameters)
-            throws IOException {
-        if (JAVA_VERSION >= 8) {
-            return new Java8FileDescriptorSocket(sslParameters);
-        }
-        return new ConscryptFileDescriptorSocket(sslParameters);
-    }
-
-    static ConscryptFileDescriptorSocket createFileDescriptorSocket(String hostname, int port,
-                                                                    SSLParametersImpl sslParameters)
-            throws IOException {
-        if (JAVA_VERSION >= 8) {
-            return new Java8FileDescriptorSocket(hostname, port, sslParameters);
-        }
-        return new ConscryptFileDescriptorSocket(hostname, port, sslParameters);
-    }
-
-    static ConscryptFileDescriptorSocket createFileDescriptorSocket(InetAddress address, int port,
-                                                                    SSLParametersImpl sslParameters)
-            throws IOException {
-        if (JAVA_VERSION >= 8) {
-            return new Java8FileDescriptorSocket(address, port, sslParameters);
-        }
-        return new ConscryptFileDescriptorSocket(address, port, sslParameters);
-    }
-
-    static ConscryptFileDescriptorSocket createFileDescriptorSocket(String hostname, int port,
-                                                                    InetAddress clientAddress,
-                                                                    int clientPort,
-                                                                    SSLParametersImpl sslParameters)
-            throws IOException {
-        if (JAVA_VERSION >= 8) {
-            return new Java8FileDescriptorSocket(hostname, port, clientAddress, clientPort,
-                                                 sslParameters);
-        }
-        return new ConscryptFileDescriptorSocket(hostname, port, clientAddress, clientPort,
-                                                 sslParameters);
-    }
-
-    static ConscryptFileDescriptorSocket createFileDescriptorSocket(InetAddress address, int port,
-                                                                    InetAddress clientAddress,
-                                                                    int clientPort,
-                                                                    SSLParametersImpl sslParameters)
-            throws IOException {
-        if (JAVA_VERSION >= 8) {
-            return new Java8FileDescriptorSocket(address, port, clientAddress, clientPort,
-                                                 sslParameters);
-        }
-        return new ConscryptFileDescriptorSocket(address, port, clientAddress, clientPort,
-                                                 sslParameters);
-    }
-
-    static ConscryptFileDescriptorSocket createFileDescriptorSocket(Socket socket, String hostname,
-                                                                    int port, boolean autoClose,
-                                                                    SSLParametersImpl sslParameters)
-            throws IOException {
-        if (JAVA_VERSION >= 8) {
-            return new Java8FileDescriptorSocket(socket, hostname, port, autoClose, sslParameters);
-        }
-        return new ConscryptFileDescriptorSocket(socket, hostname, port, autoClose, sslParameters);
-    }
-
     /**
      * Currently we don't wrap anything from the RI.
      */
@@ -562,34 +520,6 @@ final public class Platform {
 
     @SuppressWarnings("unused")
     static void blockGuardOnNetwork() {}
-
-    /**
-     * OID to Algorithm Name mapping.
-     */
-    @SuppressWarnings("unused")
-    static String oidToAlgorithmName(String oid) {
-        try {
-            Class<?> algorithmIdClass = Class.forName("sun.security.x509.AlgorithmId");
-            Method getMethod = algorithmIdClass.getDeclaredMethod("get", String.class);
-            getMethod.setAccessible(true);
-            Method getNameMethod = algorithmIdClass.getDeclaredMethod("getName");
-            getNameMethod.setAccessible(true);
-
-            Object algIdObj = getMethod.invoke(null, oid);
-            return (String) getNameMethod.invoke(algIdObj);
-        } catch (InvocationTargetException e) {
-            Throwable cause = e.getCause();
-            if (cause instanceof RuntimeException) {
-                throw (RuntimeException) cause;
-            } else if (cause instanceof Error) {
-                throw (Error) cause;
-            }
-            throw new RuntimeException(e);
-        } catch (Exception ignored) {
-            // Ignored
-        }
-        return oid;
-    }
 
     /*
      * Pre-Java-8 backward compatibility.
@@ -735,16 +665,28 @@ final public class Platform {
         return true;
     }
 
-    private static boolean isAndroid() {
-        boolean android;
+    /** {@return the Android SDK int if this is an Android platform, or 0 if it is not} */
+    private static int androidSdkInt() {
+        boolean isAndroid = false;
         try {
             Class.forName("android.app.Application", false, getSystemClassLoader());
-            android = true;
+            isAndroid = true;
         } catch (Throwable ignored) {
             // Failed to load the class uniquely available in Android.
-            android = false;
+            isAndroid = false;
         }
-        return android;
+        if (!isAndroid) {
+            return 0;
+        }
+        int sdkInt = 1;
+        try {
+            Class<?> versionClass =
+                    Class.forName("android.os.Build$VERSION", false, getSystemClassLoader());
+            sdkInt = versionClass.getField("SDK_INT").getInt(null);
+        } catch (ReflectiveOperationException | UnsatisfiedLinkError ignored) {
+            // Ignored
+        }
+        return sdkInt;
     }
 
     static int javaVersion() {
@@ -754,8 +696,9 @@ final public class Platform {
     private static int javaVersion0() {
         final int majorVersion;
 
-        if (isAndroid()) {
-            majorVersion = 6;
+        int androidSdkInt = androidSdkInt();
+        if (androidSdkInt != 0) {
+            majorVersion = androidSdkInt >= 24 ? 8 : 7;
         } else {
             majorVersion = majorVersionFromJavaSpecificationVersion();
         }

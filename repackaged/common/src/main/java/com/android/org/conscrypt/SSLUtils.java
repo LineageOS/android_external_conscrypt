@@ -48,9 +48,11 @@ import java.nio.ByteBuffer;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 
 import javax.net.ssl.SSLException;
@@ -253,6 +255,28 @@ final class SSLUtils {
             case NativeConstants.EVP_PKEY_EC:
                 return KEY_TYPE_EC;
             default:
+                break;
+        }
+        // Fallback for signature schemes where SSL_get_signature_algorithm_key_type
+        // returns an EVP_PKEY type not listed above (e.g. EVP_PKEY_RSA_PSS).
+        switch (signatureAlg) {
+            case 0x0401: // rsa_pkcs1_sha256
+            case 0x0501: // rsa_pkcs1_sha384
+            case 0x0601: // rsa_pkcs1_sha512
+            case 0x0804: // rsa_pss_rsae_sha256
+            case 0x0805: // rsa_pss_rsae_sha384
+            case 0x0806: // rsa_pss_rsae_sha512
+            case 0x0809: // rsa_pss_pss_sha256
+            case 0x080a: // rsa_pss_pss_sha384
+            case 0x080b: // rsa_pss_pss_sha512
+            case 0x0201: // rsa_pkcs1_sha1
+                return KEY_TYPE_RSA;
+            case 0x0403: // ecdsa_secp256r1_sha256
+            case 0x0503: // ecdsa_secp384r1_sha384
+            case 0x0603: // ecdsa_secp521r1_sha512
+            case 0x0203: // ecdsa_sha1
+                return KEY_TYPE_EC;
+            default:
                 return null;
         }
     }
@@ -358,6 +382,7 @@ final class SSLUtils {
         }
         return new EchRejectedException(e.getMessage());
     }
+
     /**
      * Wraps the given exception if it's not already a {@link SSLHandshakeException}.
      */
@@ -407,8 +432,8 @@ final class SSLUtils {
 
         int numProtocols = 0;
         for (int i = 0; i < protocols.length;) {
-            int protocolLength = protocols[i];
-            if (protocolLength < 0 || protocolLength > protocols.length - i) {
+            int protocolLength = protocols[i] & 0xFF;
+            if (protocolLength < 0 || protocolLength >= protocols.length - i) {
                 throw new IllegalArgumentException("Protocol has invalid length (" + protocolLength
                                                    + " at position " + i + "): "
                                                    + (protocols.length < 50
@@ -422,7 +447,7 @@ final class SSLUtils {
 
         String[] decoded = new String[numProtocols];
         for (int i = 0, d = 0; i < protocols.length;) {
-            int protocolLength = protocols[i];
+            int protocolLength = protocols[i] & 0xFF;
             decoded[d++] = protocolLength > 0
                     ? new String(protocols, i + 1, protocolLength, US_ASCII)
                     : "";
@@ -557,8 +582,8 @@ final class SSLUtils {
 
         // SSLv3 or TLS
         int packetLength = unsignedShort(buffer.getShort(pos + 3)) + SSL3_RT_HEADER_LENGTH;
-        if (packetLength <= SSL3_RT_HEADER_LENGTH) {
-            // Neither SSLv3 or TLSv1 (i.e. SSLv2 or bad data)
+        if (packetLength <= SSL3_RT_HEADER_LENGTH || packetLength > SSL3_RT_MAX_PACKET_SIZE) {
+            // Neither SSLv3 or TLSv1 (i.e. SSLv2 or bad data) or oversized packet
             return -1;
         }
         return packetLength;
@@ -584,6 +609,67 @@ final class SSLUtils {
             resultOffset += array.length;
         }
         return result;
+    }
+
+    /**
+     * Maps BoringSSL/TLS signature scheme identifiers to standard JSSE algorithm names.
+     * See RFC 8446, Section 4.2.3.
+     */
+    static String[] mapSignatureAlgorithms(int[] algorithms) {
+        if (algorithms == null || algorithms.length == 0) {
+            // Fallback for TLS 1.2 peers that don't send the signature_algorithms extension
+            return new String[] {"SHA256withRSA",   "SHA256withECDSA", "SHA384withRSA",
+                                 "SHA384withECDSA", "SHA512withRSA",   "SHA512withECDSA",
+                                 "SHA1withRSA",     "SHA1withECDSA"};
+        }
+        List<String> result = new ArrayList<>();
+        for (int alg : algorithms) {
+            switch (alg) {
+                // TLS 1.3 and modern TLS 1.2
+                case 0x0401:
+                    result.add("SHA256withRSA");
+                    break;
+                case 0x0501:
+                    result.add("SHA384withRSA");
+                    break;
+                case 0x0601:
+                    result.add("SHA512withRSA");
+                    break;
+                case 0x0403:
+                    result.add("SHA256withECDSA");
+                    break;
+                case 0x0503:
+                    result.add("SHA384withECDSA");
+                    break;
+                case 0x0603:
+                    result.add("SHA512withECDSA");
+                    break;
+                // RSASSA-PSS schemes
+                case 0x0804:
+                case 0x0805:
+                case 0x0806:
+                case 0x0809:
+                case 0x080a:
+                case 0x080b:
+                    result.add("RSASSA-PSS");
+                    break;
+                // EdDSA schemes
+                case 0x0807:
+                    result.add("Ed25519");
+                    break;
+                // Legacy TLS 1.2
+                case 0x0201:
+                    result.add("SHA1withRSA");
+                    break;
+                case 0x0203:
+                    result.add("SHA1withECDSA");
+                    break;
+                default:
+                    // Ignore unknown or unsupported algorithms
+                    break;
+            }
+        }
+        return result.toArray(new String[0]);
     }
 
     private SSLUtils() {}

@@ -17,14 +17,27 @@
 package android.security;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
+import android.annotation.SuppressLint;
 import android.annotation.SystemApi;
+import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.security.net.config.ApplicationConfig;
+import android.security.net.config.Domain;
+import android.security.net.config.ManifestConfigSource;
+import android.security.net.config.NetworkSecurityConfig;
+import android.util.Pair;
+
+import com.android.org.conscrypt.ConscryptNetworkSecurityPolicy;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * Network security policy.
@@ -35,7 +48,8 @@ import java.lang.annotation.RetentionPolicy;
 public class NetworkSecurityPolicy {
     private static final NetworkSecurityPolicy INSTANCE = new NetworkSecurityPolicy();
 
-    private NetworkSecurityPolicy() {}
+    @Hide
+    protected NetworkSecurityPolicy() {}
 
     /**
      * Gets the policy for this process.
@@ -46,6 +60,39 @@ public class NetworkSecurityPolicy {
     @NonNull
     public static NetworkSecurityPolicy getInstance() {
         return INSTANCE;
+    }
+
+    /**
+     * Creates a ConscryptNetworkSecurityPolicy based on this NetworkSecurityPolicy object.
+     *
+     * @return a ConscryptNetworkSecurityPolicy equivalent to this policy.
+     */
+    @FlaggedApi(com.android.org.conscrypt.net.flags.Flags.FLAG_DYNAMIC_NETWORK_SECURITY_POLICY)
+    @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
+    @NonNull
+    public ConscryptNetworkSecurityPolicy toConscryptNetworkSecurityPolicy() {
+        final NetworkSecurityPolicy policy = this;
+        return new ConscryptNetworkSecurityPolicy(new libcore.net.NetworkSecurityPolicy() {
+            @Override
+            public boolean isCleartextTrafficPermitted() {
+                return policy.isCleartextTrafficPermitted();
+            }
+
+            @Override
+            public boolean isCleartextTrafficPermitted(String hostname) {
+                return policy.isCleartextTrafficPermitted(hostname);
+            }
+
+            @Override
+            public boolean isCertificateTransparencyVerificationRequired(String hostname) {
+                return policy.isCertificateTransparencyVerificationRequired(hostname);
+            }
+
+            @Override
+            public int getDomainEncryptionMode(@NonNull String hostname) {
+                return policy.getDomainEncryptionMode(hostname);
+            }
+        });
     }
 
     /**
@@ -87,10 +134,7 @@ public class NetworkSecurityPolicy {
      *
      * <p>This method is used by the platform early on in the application's initialization to set
      * the policy.
-     *
-     * @hide
      */
-    @FlaggedApi(com.android.org.conscrypt.net.flags.Flags.FLAG_NETWORK_SECURITY_CONFIG)
     @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
     public void setCleartextTrafficPermitted(boolean permitted) {
         libcore.net.NetworkSecurityPolicy currentPolicy =
@@ -115,13 +159,12 @@ public class NetworkSecurityPolicy {
                 .isCertificateTransparencyVerificationRequired(hostname);
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(prefix = {"DOMAIN_ENCRYPTION_MODE_"},
             value = {DOMAIN_ENCRYPTION_MODE_UNKNOWN, DOMAIN_ENCRYPTION_MODE_DISABLED,
-                     DOMAIN_ENCRYPTION_MODE_OPPORTUNISTIC, DOMAIN_ENCRYPTION_MODE_ENABLED})
+                     DOMAIN_ENCRYPTION_MODE_OPPORTUNISTIC, DOMAIN_ENCRYPTION_MODE_ENABLED,
+                     DOMAIN_ENCRYPTION_MODE_REQUIRED})
     public @interface DomainEncryptionMode {}
 
     /**
@@ -131,22 +174,20 @@ public class NetworkSecurityPolicy {
      * overridden. Network libraries should avoid performing any domain encryption and perform a
      * standard TLS handshake, equivalent to {@link #DOMAIN_ENCRYPTION_MODE_DISABLED}.
      */
-    @FlaggedApi(com.android.org.conscrypt.net.flags.Flags.FLAG_ENCRYPTED_CLIENT_HELLO_PLATFORM)
     public static final int DOMAIN_ENCRYPTION_MODE_UNKNOWN =
             libcore.net.NetworkSecurityPolicy.DOMAIN_ENCRYPTION_MODE_UNKNOWN;
 
     /**
      * Domain encryption is disabled for the app. ECH and GREASE should not be used.
      */
-    @FlaggedApi(com.android.org.conscrypt.net.flags.Flags.FLAG_ENCRYPTED_CLIENT_HELLO_PLATFORM)
     public static final int DOMAIN_ENCRYPTION_MODE_DISABLED =
             libcore.net.NetworkSecurityPolicy.DOMAIN_ENCRYPTION_MODE_DISABLED;
 
     /**
-     * Domain encryption is in opportunistic mode for the app. ECH will only be enabled when there
-     * is server support, and GREASE will not be used.
+     * @deprecated Use {@link #DOMAIN_ENCRYPTION_MODE_ENABLED} instead.
      */
-    @FlaggedApi(com.android.org.conscrypt.net.flags.Flags.FLAG_ENCRYPTED_CLIENT_HELLO_PLATFORM)
+    @FlaggedApi(com.android.org.conscrypt.net.flags.Flags.FLAG_ENCRYPTED_CLIENT_HELLO_MODES)
+    @Deprecated
     public static final int DOMAIN_ENCRYPTION_MODE_OPPORTUNISTIC =
             libcore.net.NetworkSecurityPolicy.DOMAIN_ENCRYPTION_MODE_OPPORTUNISTIC;
 
@@ -154,9 +195,19 @@ public class NetworkSecurityPolicy {
      * Domain encryption is in fully enabled mode for the app. ECH will be enabled when there is
      * server support, otherwise GREASE will be used.
      */
-    @FlaggedApi(com.android.org.conscrypt.net.flags.Flags.FLAG_ENCRYPTED_CLIENT_HELLO_PLATFORM)
     public static final int DOMAIN_ENCRYPTION_MODE_ENABLED =
             libcore.net.NetworkSecurityPolicy.DOMAIN_ENCRYPTION_MODE_ENABLED;
+
+    /**
+     * Domain encryption is required for the app and should fail closed (i.e. if ECH cannot be
+     * enabled for any reason, the connection will fail).
+     *
+     * <p>If a valid ECH configuration is not available (e.g. because the DNS server does not return
+     * ECHConfigList in a SVCB/HTTPS record), connections will fail.
+     */
+    @FlaggedApi(com.android.org.conscrypt.net.flags.Flags.FLAG_ENCRYPTED_CLIENT_HELLO_MODES)
+    public static final int DOMAIN_ENCRYPTION_MODE_REQUIRED =
+            libcore.net.NetworkSecurityPolicy.DOMAIN_ENCRYPTION_MODE_REQUIRED;
 
     /**
      * Returns the domain encryption mode the app has chosen for the given {@code hostname},
@@ -165,7 +216,6 @@ public class NetworkSecurityPolicy {
      * @param hostname hostname to check what domain encryption mode has been chosen by the app
      * @return int representing the domain encryption mode.
      */
-    @FlaggedApi(com.android.org.conscrypt.net.flags.Flags.FLAG_ENCRYPTED_CLIENT_HELLO_PLATFORM)
     @DomainEncryptionMode
     public int getDomainEncryptionMode(@NonNull String hostname) {
         return libcore.net.NetworkSecurityPolicy.getInstance().getDomainEncryptionMode(hostname);
@@ -175,15 +225,121 @@ public class NetworkSecurityPolicy {
      * Handle an update to the system or user certificate stores. Triggered when the content of the
      * certificate stores has changed, for example when a pre-installed CA is disabled or
      * re-enabled, or a CA is added or removed from the trust store.
-     *
-     * @hide
      */
-    @FlaggedApi(com.android.org.conscrypt.net.flags.Flags.FLAG_NETWORK_SECURITY_CONFIG)
     @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
     public void handleTrustStorageUpdate() {
         ApplicationConfig config = ApplicationConfig.getDefaultInstance();
         if (config != null) {
             config.handleTrustStorageUpdate();
+        }
+    }
+
+    /** A builder for a {@link NetworkSecurityPolicy}. */
+    @FlaggedApi(com.android.org.conscrypt.net.flags.Flags.FLAG_DYNAMIC_NETWORK_SECURITY_POLICY)
+    public static final class Builder {
+        private NetworkSecurityConfig mBaseConfig;
+        private NetworkSecurityConfig mLocalhostConfig;
+
+        private final Map<Domain, NetworkSecurityConfig> mConfigs = new HashMap<>();
+
+        /**
+         * Creates a builder for the network security policy. The builder is initialized with either
+         * the content of the app's Network Security Config XML, or with the default values of the
+         * app's SDK target level.
+         *
+         * @param appContext the application {@link Context}. Must not be {@code null}.
+         * @param inheritNetworkSecurityConfig if true, initialize the builder with the content of
+         *     the app's network security config. If false, initialize the builder with the default
+         *     values of the app's SDK level.
+         */
+        public Builder(@NonNull Context appContext, boolean inheritNetworkSecurityConfig) {
+            if (inheritNetworkSecurityConfig) {
+                ApplicationConfig config =
+                        new ApplicationConfig(new ManifestConfigSource(appContext));
+                mBaseConfig = config.getBaseConfig();
+                mLocalhostConfig = config.getLocalhostConfig();
+
+                Set<Pair<Domain, NetworkSecurityConfig>> configs = config.getDomainConfigs();
+                if (configs != null) {
+                    for (Pair<Domain, NetworkSecurityConfig> domainConfig : configs) {
+                        mConfigs.put(domainConfig.first, domainConfig.second);
+                    }
+                }
+            } else {
+                mBaseConfig = NetworkSecurityConfig.createBaseConfig(appContext);
+                mLocalhostConfig = NetworkSecurityConfig.createLocalhostConfig();
+            }
+        }
+
+        /**
+         * Creates a builder for the network security policy. The builder is initialized with
+         * default values of the app's SDK target level.
+         *
+         * @param appContext the application {@link Context}. Must not be {@code null}.
+         */
+        public Builder(@NonNull Context appContext) {
+            this(appContext, false);
+        }
+
+        /**
+         * Creates a {@link NetworkSecurityPolicy} with the arguments provided to this builder.
+         *
+         * @return a {@link NetworkSecurityPolicy}
+         */
+        @NonNull
+        public NetworkSecurityPolicy build() {
+            return new NetworkSecurityPolicyImpl(mBaseConfig, mLocalhostConfig, mConfigs);
+        }
+
+        /**
+         * Sets the base config for this network security policy (see <a
+         * href="https://developer.android.com/privacy-and-security/security-config#base-config">base-config
+         * </a> docs).
+         *
+         * If unset, the base-config in the Network Security Configuration XML file of the app
+         * provided at Builder construction is used.
+         *
+         * @param config the config to use as the base config.
+         * @return the builder.
+         */
+        @SuppressLint("MissingGetterMatchingBuilder")
+        @NonNull
+        public Builder setBaseConfig(@NonNull NetworkSecurityConfig config) {
+            mBaseConfig = config;
+            return this;
+        }
+
+        /**
+         * Sets the localhost config for this network security policy (see <a
+         * href="https://developer.android.com/privacy-and-security/security-config#Localhost">Localhost
+         * config</a> docs).
+         *
+         * @param config the config to use as the localhost config.
+         * @return the builder.
+         */
+        @SuppressLint("MissingGetterMatchingBuilder")
+        @NonNull
+        public Builder setLocalhostConfig(@NonNull NetworkSecurityConfig config) {
+            mLocalhostConfig = config;
+            return this;
+        }
+
+        /**
+         * Adds a config for the provided domain (see <a
+         * href="https://developer.android.com/privacy-and-security/security-config#domain-config">domain-config</a>
+         * docs). Any existing config for the domain will be replaced.
+         *
+         * @param domain the domain. Must not be {@code null}.
+         * @param config the config to use as the domain config.
+         * @return the builder.
+         * @see #setLocalhostConfig(NetworkSecurityConfig) for customizations related to localhost.
+         */
+        @SuppressLint("MissingGetterMatchingBuilder")
+        @NonNull
+        public Builder addDomainConfig(@NonNull Domain domain,
+                                       @NonNull NetworkSecurityConfig config) {
+            mConfigs.put(domain, config);
+            return this;
         }
     }
 }

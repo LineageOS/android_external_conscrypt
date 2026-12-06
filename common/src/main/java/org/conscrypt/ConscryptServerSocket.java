@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.Socket;
 
+import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLServerSocket;
 
 /**
@@ -27,7 +28,6 @@ import javax.net.ssl.SSLServerSocket;
  */
 final class ConscryptServerSocket extends SSLServerSocket {
     private final SSLParametersImpl sslParameters;
-    private boolean useEngineSocket;
 
     ConscryptServerSocket(SSLParametersImpl sslParameters) throws IOException {
         this.sslParameters = sslParameters;
@@ -54,7 +54,7 @@ final class ConscryptServerSocket extends SSLServerSocket {
      * Configures the socket to be created for this instance.
      */
     ConscryptServerSocket setUseEngineSocket(boolean useEngineSocket) {
-        this.useEngineSocket = useEngineSocket;
+        // No-op. Engine sockets are always used.
         return this;
     }
 
@@ -76,6 +76,19 @@ final class ConscryptServerSocket extends SSLServerSocket {
     @Override
     public String[] getSupportedProtocols() {
         return NativeCrypto.getSupportedProtocols();
+    }
+
+    @Override
+    public SSLParameters getSSLParameters() {
+        SSLParameters params = super.getSSLParameters();
+        Platform.getSSLParameters(params, sslParameters);
+        return params;
+    }
+
+    @Override
+    public void setSSLParameters(SSLParameters params) {
+        super.setSSLParameters(params);
+        Platform.setSSLParameters(params, sslParameters);
     }
 
     /**
@@ -157,13 +170,7 @@ final class ConscryptServerSocket extends SSLServerSocket {
 
     @Override
     public Socket accept() throws IOException {
-        final AbstractConscryptSocket socket;
-        if (useEngineSocket) {
-            socket = Platform.createEngineSocket(sslParameters);
-        } else {
-            socket = Platform.createFileDescriptorSocket(sslParameters);
-        }
-
+        final AbstractConscryptSocket socket = Platform.createEngineSocket(sslParameters);
         implAccept(socket);
         return socket;
     }

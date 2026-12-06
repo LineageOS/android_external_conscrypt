@@ -25,10 +25,8 @@ import java.io.ObjectOutputStream;
 import java.security.PublicKey;
 import java.util.Arrays;
 
-/**
- * An OpenSSL ML-DSA public key.
- * @hide This class is not part of the Android public SDK API
- */
+/** An OpenSSL ML-DSA public key. */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 public class OpenSslMlDsaPublicKey implements PublicKey, OpenSSLKeyHolder {
     private static final long serialVersionUID = 453861992373478445L;
 
@@ -41,6 +39,9 @@ public class OpenSslMlDsaPublicKey implements PublicKey, OpenSSLKeyHolder {
     }
 
     private static MlDsaAlgorithm getAlgorithmFromRaw(byte[] raw) {
+        if (raw.length == MlDsaAlgorithm.ML_DSA_44.publicKeySize()) {
+            return MlDsaAlgorithm.ML_DSA_44;
+        }
         if (raw.length == MlDsaAlgorithm.ML_DSA_65.publicKeySize()) {
             return MlDsaAlgorithm.ML_DSA_65;
         }
@@ -101,7 +102,7 @@ public class OpenSslMlDsaPublicKey implements PublicKey, OpenSSLKeyHolder {
         return key;
     }
 
-    byte[] getRaw() {
+    public byte[] getRaw() {
         if (key == null) {
             throw new IllegalStateException("key is destroyed");
         }

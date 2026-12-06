@@ -28,8 +28,6 @@ import static org.junit.Assume.assumeFalse;
 
 import com.android.org.conscrypt.OpenSSLX509CertificateFactory.ParsingException;
 
-import org.junit.Assume;
-import org.junit.Ignore;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -46,9 +44,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.Arrays;
 
-/**
- * @hide This class is not part of the Android public SDK API
- */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @RunWith(JUnit4.class)
 public class OpenSSLX509CertificateTest {
     @Test

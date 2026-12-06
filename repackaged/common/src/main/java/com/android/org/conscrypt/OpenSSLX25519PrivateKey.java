@@ -1,6 +1,6 @@
 /* GENERATED SOURCE. DO NOT MODIFY. */
 /*
- * Copyright (C) 2022 The Android Open Source Project
+ * Copyright 2022 The Android Open Source Project
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -23,22 +23,26 @@ import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.security.InvalidKeyException;
+import java.security.MessageDigest;
 import java.security.PrivateKey;
 import java.security.spec.EncodedKeySpec;
 import java.security.spec.InvalidKeySpecException;
 import java.util.Arrays;
 
-/**
- * @hide This class is not part of the Android public SDK API
- */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 public class OpenSSLX25519PrivateKey implements OpenSSLX25519Key, PrivateKey {
     private static final long serialVersionUID = -3136201500221850916L;
     private static final byte[] PKCS8_PREAMBLE = new byte[] {
-            0x30, 0x2e, // Sequence: 46 bytes
-            0x02, 0x01, 0x00, // Integer: 0 (version)
-            0x30, 0x05, // Sequence: 5 bytes
-            0x06, 0x03, 0x2b, 0x65, 0x6e, // OID: 1.3.101.110 (X25519)
-            0x04, 0x22, 0x04, 0x20, // Octet string: 32 bytes
+            0x30,
+            0x2e, // Sequence: 46 bytes
+            0x02, 0x01,
+            0x00, // Integer: 0 (version)
+            0x30,
+            0x05, // Sequence: 5 bytes
+            0x06, 0x03, 0x2b, 0x65,
+            0x6e, // OID: 1.3.101.110 (X25519)
+            0x04, 0x22, 0x04,
+            0x20, // Octet string: 32 bytes
             // Key bytes follow directly
     };
 
@@ -52,7 +56,7 @@ public class OpenSSLX25519PrivateKey implements OpenSSLX25519Key, PrivateKey {
             } catch (InvalidKeyException | ParsingException e) {
                 throw new InvalidKeySpecException(e);
             }
-        } else if ("raw".equalsIgnoreCase(keySpec.getFormat())) {
+        } else if (AddressUtils.asciiEqualsIgnoreCase(keySpec.getFormat(), "raw")) {
             uCoordinate = encoded;
         } else {
             throw new InvalidKeySpecException("Encoding must be in PKCS#8 or raw format");
@@ -115,7 +119,7 @@ public class OpenSSLX25519PrivateKey implements OpenSSLX25519Key, PrivateKey {
         if (!(o instanceof OpenSSLX25519PrivateKey))
             return false;
         OpenSSLX25519PrivateKey that = (OpenSSLX25519PrivateKey) o;
-        return Arrays.equals(uCoordinate, that.uCoordinate);
+        return MessageDigest.isEqual(uCoordinate, that.uCoordinate);
     }
 
     @Override

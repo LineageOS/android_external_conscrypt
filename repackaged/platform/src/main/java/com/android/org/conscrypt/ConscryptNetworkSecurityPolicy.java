@@ -17,17 +17,17 @@
 
 package com.android.org.conscrypt;
 
+import com.android.org.conscrypt.flags.Flags;
 import com.android.org.conscrypt.metrics.CertificateTransparencyVerificationReason;
 
 /**
  * ConscryptNetworkSecurityPolicy for the platform (mainline).
  *
  * The Conscrypt-internal interface NetworkSecurityPolicy is ignored when exporting the API.
- * @hide This class is not part of the Android public SDK API
  */
-@android.annotation.
-FlaggedApi(com.android.org.conscrypt.net.flags.Flags.FLAG_CERTIFICATE_TRANSPARENCY_DEFAULT_ENABLED)
+@android.annotation.SystemApi(client = android.annotation.SystemApi.Client.MODULE_LIBRARIES)
 @libcore.api.CorePlatformApi(status = libcore.api.CorePlatformApi.Status.STABLE)
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @SuppressWarnings("HiddenSuperclass")
 public class ConscryptNetworkSecurityPolicy implements NetworkSecurityPolicy {
     private final libcore.net.NetworkSecurityPolicy policy;
@@ -36,8 +36,7 @@ public class ConscryptNetworkSecurityPolicy implements NetworkSecurityPolicy {
         return new ConscryptNetworkSecurityPolicy(libcore.net.NetworkSecurityPolicy.getInstance());
     }
 
-    @android.annotation.FlaggedApi(
-            com.android.org.conscrypt.net.flags.Flags.FLAG_CERTIFICATE_TRANSPARENCY_DEFAULT_ENABLED)
+    @android.annotation.SystemApi(client = android.annotation.SystemApi.Client.MODULE_LIBRARIES)
     @libcore.api.CorePlatformApi(status = libcore.api.CorePlatformApi.Status.STABLE)
     public ConscryptNetworkSecurityPolicy(libcore.net.NetworkSecurityPolicy policy) {
         this.policy = policy;
@@ -45,7 +44,10 @@ public class ConscryptNetworkSecurityPolicy implements NetworkSecurityPolicy {
 
     @Override
     public boolean isCertificateTransparencyVerificationRequired(String hostname) {
-        return policy.isCertificateTransparencyVerificationRequired(hostname);
+        if (Flags.certificateTransparencyPlatform()) {
+            return policy.isCertificateTransparencyVerificationRequired(hostname);
+        }
+        return false;
     }
 
     @Override
@@ -84,10 +86,8 @@ public class ConscryptNetworkSecurityPolicy implements NetworkSecurityPolicy {
 
     @Override
     public DomainEncryptionMode getDomainEncryptionMode(String hostname) {
-        // Domain encryption is enabled if it is supported by the platform AND
-        // the API is available in libcore.
-        if (com.android.org.conscrypt.net.flags.Flags.encryptedClientHelloPlatform()
-            && com.android.libcore.Flags.networkSecurityPolicyEchApi()) {
+        // Domain encryption is only supported on SDK 37+. This check is exclusive.
+        if (Platform.isSdkGreater(36)) {
             return platformToConscryptEncryptionMode(policy.getDomainEncryptionMode(hostname));
         }
         return DomainEncryptionMode.UNKNOWN;
@@ -101,6 +101,8 @@ public class ConscryptNetworkSecurityPolicy implements NetworkSecurityPolicy {
                 return DomainEncryptionMode.OPPORTUNISTIC;
             case libcore.net.NetworkSecurityPolicy.DOMAIN_ENCRYPTION_MODE_ENABLED:
                 return DomainEncryptionMode.ENABLED;
+            case libcore.net.NetworkSecurityPolicy.DOMAIN_ENCRYPTION_MODE_REQUIRED:
+                return DomainEncryptionMode.REQUIRED;
             default:
                 return DomainEncryptionMode.UNKNOWN;
         }

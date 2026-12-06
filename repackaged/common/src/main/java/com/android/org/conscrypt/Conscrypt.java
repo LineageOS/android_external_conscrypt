@@ -46,9 +46,10 @@ import javax.net.ssl.X509TrustManager;
 
 /**
  * Core API for creating and configuring all Conscrypt types.
- * @hide This class is not part of the Android public SDK API
  */
+@android.annotation.SystemApi(client = android.annotation.SystemApi.Client.MODULE_LIBRARIES)
 @libcore.api.CorePlatformApi(status = libcore.api.CorePlatformApi.Status.STABLE)
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @SuppressWarnings("unused")
 public final class Conscrypt {
     private Conscrypt() {}
@@ -76,9 +77,7 @@ public final class Conscrypt {
         }
     }
 
-    /**
-     * @hide This class is not part of the Android public SDK API
-     */
+    @android.annotation.Hide // This class is not part of the Android public SDK API
     public static class Version {
         private final int major;
         private final int minor;
@@ -113,12 +112,9 @@ public final class Conscrypt {
             if (stream != null) {
                 Properties props = new Properties();
                 props.load(stream);
-                major = Integer.parseInt(
-                        props.getProperty("com.android.org.conscrypt.version.major", "-1"));
-                minor = Integer.parseInt(
-                        props.getProperty("com.android.org.conscrypt.version.minor", "-1"));
-                patch = Integer.parseInt(
-                        props.getProperty("com.android.org.conscrypt.version.patch", "-1"));
+                major = Integer.parseInt(props.getProperty("com.android.org.conscrypt.version.major", "-1"));
+                minor = Integer.parseInt(props.getProperty("com.android.org.conscrypt.version.minor", "-1"));
+                patch = Integer.parseInt(props.getProperty("com.android.org.conscrypt.version.patch", "-1"));
             }
         } catch (IOException e) {
             // TODO(prb): This should probably be fatal or have some fallback behaviour
@@ -175,9 +171,7 @@ public final class Conscrypt {
         return newProviderBuilder().setName(providerName).build();
     }
 
-    /**
-     * @hide This class is not part of the Android public SDK API
-     */
+    @android.annotation.Hide // This class is not part of the Android public SDK API
     public static class ProviderBuilder {
         private String name = Platform.getDefaultProviderName();
         private boolean provideTrustManager = Platform.provideTrustManagerByDefault();
@@ -256,6 +250,7 @@ public final class Conscrypt {
     /**
      * Gets the default X.509 trust manager.
      */
+    @android.annotation.SystemApi(client = android.annotation.SystemApi.Client.MODULE_LIBRARIES)
     @libcore.api.CorePlatformApi(status = libcore.api.CorePlatformApi.Status.STABLE)
     @ExperimentalApi
     public static X509TrustManager getDefaultX509TrustManager() throws KeyManagementException {
@@ -375,6 +370,26 @@ public final class Conscrypt {
     }
 
     /**
+     * Sets the prioritized array of key exchange named groups names that can be used over the
+     * TLS socket.
+     *
+     * <p>See {@link SSLParameters#setNamedGroups(String[])} for more details.
+     */
+    public static void setNamedGroups(SSLSocketFactory factory, String[] namedGroups) {
+        toConscrypt(factory).setNamedGroups(namedGroups);
+    }
+
+    /**
+     * Sets the prioritized array of key exchange named groups names that can be used over the
+     * TLS socket.
+     *
+     * <p>See {@link SSLParameters#setNamedGroups(String[])} for more details.
+     */
+    public static void setNamedGroups(SSLSocket socket, String[] namedGroups) {
+        toConscrypt(socket).setNamedGroups(namedGroups);
+    }
+
+    /**
      * This method enables Server Name Indication (SNI) and overrides the hostname supplied
      * during socket creation.  If the hostname is not a valid SNI hostname, the SNI extension
      * will be omitted from the handshake.
@@ -419,8 +434,6 @@ public final class Conscrypt {
      * @param socket the socket
      * @param echConfigList the ECH config data to be used in the TLS handshake
      */
-    @android.annotation.
-    FlaggedApi(com.android.org.conscrypt.net.flags.Flags.FLAG_ENCRYPTED_CLIENT_HELLO_PLATFORM)
     public static void setEchConfigList(SSLSocket socket, byte[] echConfigList) {
         toConscrypt(socket).setEchConfigList(echConfigList);
     }
@@ -639,8 +652,6 @@ public final class Conscrypt {
      * @param engine the engine
      * @param echConfigList the ECH config data to be used in the TLS handshake
      */
-    @android.annotation.
-    FlaggedApi(com.android.org.conscrypt.net.flags.Flags.FLAG_ENCRYPTED_CLIENT_HELLO_PLATFORM)
     public static void setEchConfigList(SSLEngine engine, byte[] echConfigList) {
         toConscrypt(engine).setEchConfigList(echConfigList);
     }

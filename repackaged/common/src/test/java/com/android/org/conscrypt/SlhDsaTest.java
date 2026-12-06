@@ -17,7 +17,12 @@
 
 package com.android.org.conscrypt;
 
+import static com.android.org.conscrypt.TestUtils.decodeBase64;
+import static com.android.org.conscrypt.TestUtils.decodeHex;
+
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -46,9 +51,7 @@ import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.List;
 
-/**
- * @hide This class is not part of the Android public SDK API
- */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @RunWith(JUnit4.class)
 public class SlhDsaTest {
     private final Provider conscryptProvider = TestUtils.getConscryptProvider();
@@ -58,9 +61,7 @@ public class SlhDsaTest {
         TestUtils.assumeAllowsUnsignedCrypto();
     }
 
-    /**
-     * @hide This class is not part of the Android public SDK API
-     */
+    @android.annotation.Hide // This class is not part of the Android public SDK API
     public static final class RawKeySpec extends EncodedKeySpec {
         public RawKeySpec(byte[] encoded) {
             super(encoded);
@@ -125,6 +126,134 @@ public class SlhDsaTest {
     }
 
     @Test
+    public void prehashSignAndVerify_works() throws Exception {
+        KeyPairGenerator keyGen =
+                KeyPairGenerator.getInstance("SLH-DSA-SHA2-128S", conscryptProvider);
+        KeyPair keyPair = keyGen.generateKeyPair();
+        PrivateKey privateKey = keyPair.getPrivate();
+        PublicKey publicKey = keyPair.getPublic();
+
+        byte[] msg = new byte[123];
+        Signature ss = Signature.getInstance("SLH-DSA-SHA2-128S-WITH-SHA384", conscryptProvider);
+        ss.initSign(privateKey);
+        ss.update(msg);
+        byte[] sig = ss.sign();
+        assertEquals(7856, sig.length);
+
+        Signature sv = Signature.getInstance("SLH-DSA-SHA2-128S-WITH-SHA384", conscryptProvider);
+        sv.initVerify(publicKey);
+        sv.update(msg);
+        boolean verified = sv.verify(sig);
+        assertTrue(verified);
+
+        // Modified message fails verification
+        byte[] modifiedMsg = msg.clone();
+        modifiedMsg[0] ^= 1;
+        sv.initVerify(publicKey);
+        sv.update(modifiedMsg);
+        assertFalse(sv.verify(sig));
+
+        // Modified signature fails verification
+        byte[] modifiedSig = sig.clone();
+        modifiedSig[0] ^= 1;
+        sv.initVerify(publicKey);
+        sv.update(msg);
+        assertFalse(sv.verify(modifiedSig));
+
+        // Wrong public key fails verification
+        KeyPair otherKeyPair = keyGen.generateKeyPair();
+        sv.initVerify(otherKeyPair.getPublic());
+        sv.update(msg);
+        assertFalse(sv.verify(sig));
+
+        // Raw SLH-DSA signature fails verification with prehash verifier
+        Signature rawSigner = Signature.getInstance("SLH-DSA-SHA2-128S", conscryptProvider);
+        rawSigner.initSign(privateKey);
+        rawSigner.update(msg);
+        byte[] rawSig = rawSigner.sign();
+        sv.initVerify(publicKey);
+        sv.update(msg);
+        assertFalse(sv.verify(rawSig));
+
+        // Prehash signature fails verification with raw verifier
+        Signature rawVerifier = Signature.getInstance("SLH-DSA-SHA2-128S", conscryptProvider);
+        rawVerifier.initVerify(publicKey);
+        rawVerifier.update(msg);
+        assertFalse(rawVerifier.verify(sig));
+    }
+
+    @Test
+    public void prehashEmptyMessage_works() throws Exception {
+        KeyPairGenerator keyGen =
+                KeyPairGenerator.getInstance("SLH-DSA-SHA2-128S", conscryptProvider);
+        KeyPair keyPair = keyGen.generateKeyPair();
+
+        byte[] emptyMessage = new byte[0];
+
+        Signature signature =
+                Signature.getInstance("SLH-DSA-SHA2-128S-WITH-SHA384", conscryptProvider);
+
+        signature.initSign(keyPair.getPrivate());
+        signature.update(emptyMessage);
+        byte[] sig = signature.sign();
+
+        signature.initVerify(keyPair.getPublic());
+        signature.update(emptyMessage);
+        assertTrue(signature.verify(sig));
+
+        // Create a signature without calling update.
+        signature.initSign(keyPair.getPrivate());
+        byte[] sig2 = signature.sign();
+
+        signature.initVerify(keyPair.getPublic());
+        assertTrue(signature.verify(sig2));
+
+        signature.initVerify(keyPair.getPublic());
+        signature.update(emptyMessage);
+        assertTrue(signature.verify(sig2));
+    }
+
+    @Test
+    public void prehashUpdateChunks_works() throws Exception {
+        KeyPairGenerator keyGen =
+                KeyPairGenerator.getInstance("SLH-DSA-SHA2-128S", conscryptProvider);
+        KeyPair keyPair = keyGen.generateKeyPair();
+
+        byte[] data = new byte[256];
+        for (int i = 0; i < data.length; i++) {
+            data[i] = (byte) i;
+        }
+
+        // Sign all at once
+        Signature signer =
+                Signature.getInstance("SLH-DSA-SHA2-128S-WITH-SHA384", conscryptProvider);
+        signer.initSign(keyPair.getPrivate());
+        signer.update(data);
+        byte[] sig = signer.sign();
+
+        // Sign in chunks
+        Signature chunkSigner =
+                Signature.getInstance("SLH-DSA-SHA2-128S-WITH-SHA384", conscryptProvider);
+        chunkSigner.initSign(keyPair.getPrivate());
+        chunkSigner.update(data, 0, 100);
+        chunkSigner.update(data, 100, 100);
+        chunkSigner.update(data, 200, 56);
+        byte[] chunkSig = chunkSigner.sign();
+
+        // Verify in chunks
+        Signature verifier =
+                Signature.getInstance("SLH-DSA-SHA2-128S-WITH-SHA384", conscryptProvider);
+        verifier.initVerify(keyPair.getPublic());
+        verifier.update(data, 0, 50);
+        verifier.update(data, 50, 206);
+        assertTrue(verifier.verify(sig));
+
+        verifier.initVerify(keyPair.getPublic());
+        verifier.update(data);
+        assertTrue(verifier.verify(chunkSig));
+    }
+
+    @Test
     public void plainSlhDsa_isNotSupported() throws Exception {
         assertThrows(NoSuchAlgorithmException.class,
                      () -> KeyPairGenerator.getInstance("SLH-DSA", conscryptProvider));
@@ -182,18 +311,133 @@ public class SlhDsaTest {
                      () -> keyFactory.generatePublic(new RawKeySpec(new byte[33])));
     }
 
+    /** Helper class to test KeyFactory.translateKey. */
+    private static class TestPublicKey implements PublicKey {
+        TestPublicKey(byte[] x509Encoded) {
+            this.x509Encoded = x509Encoded;
+        }
+
+        private final byte[] x509Encoded;
+
+        @Override
+        public String getAlgorithm() {
+            return "SLH-DSA-SHA2-128S";
+        }
+
+        @Override
+        public String getFormat() {
+            return "X.509";
+        }
+
+        @Override
+        public byte[] getEncoded() {
+            return x509Encoded;
+        }
+    }
+
+    /** Helper class to test KeyFactory.translateKey. */
+    private static class TestPrivateKey implements PrivateKey {
+        TestPrivateKey(byte[] pkcs8Encoded) {
+            this.pkcs8Encoded = pkcs8Encoded;
+        }
+
+        private final byte[] pkcs8Encoded;
+
+        @Override
+        public String getAlgorithm() {
+            return "SLH-DSA-SHA2-128S";
+        }
+
+        @Override
+        public String getFormat() {
+            return "PKCS#8";
+        }
+
+        @Override
+        public byte[] getEncoded() {
+            return pkcs8Encoded;
+        }
+    }
+
     @Test
-    public void x509AndPkcs8_areNotSupported() throws Exception {
+    public void x509AndPkcs8_works() throws Exception {
         KeyPairGenerator keyGen =
                 KeyPairGenerator.getInstance("SLH-DSA-SHA2-128S", conscryptProvider);
         KeyPair keyPair = keyGen.generateKeyPair();
 
+        assertEquals("PKCS#8", keyPair.getPrivate().getFormat());
+        // 64 bytes for the raw key + 20 bytes for the preamble.
+        assertEquals(84, keyPair.getPrivate().getEncoded().length);
+
+        assertEquals("X.509", keyPair.getPublic().getFormat());
+        // 32 bytes for the raw key + 18 bytes for the preamble.
+        assertEquals(50, keyPair.getPublic().getEncoded().length);
+
         KeyFactory keyFactory = KeyFactory.getInstance("SLH-DSA-SHA2-128S", conscryptProvider);
 
-        assertThrows(UnsupportedOperationException.class,
-                     () -> keyFactory.getKeySpec(keyPair.getPrivate(), PKCS8EncodedKeySpec.class));
-        assertThrows(UnsupportedOperationException.class,
-                     () -> keyFactory.getKeySpec(keyPair.getPublic(), X509EncodedKeySpec.class));
+        PKCS8EncodedKeySpec privateKeySpec =
+                keyFactory.getKeySpec(keyPair.getPrivate(), PKCS8EncodedKeySpec.class);
+        assertEquals("PKCS#8", privateKeySpec.getFormat());
+        assertArrayEquals(keyPair.getPrivate().getEncoded(), privateKeySpec.getEncoded());
+
+        X509EncodedKeySpec publicKeySpec =
+                keyFactory.getKeySpec(keyPair.getPublic(), X509EncodedKeySpec.class);
+        assertEquals("X.509", publicKeySpec.getFormat());
+        assertArrayEquals(keyPair.getPublic().getEncoded(), publicKeySpec.getEncoded());
+
+        PrivateKey privateKey = keyFactory.generatePrivate(privateKeySpec);
+        PublicKey publicKey = keyFactory.generatePublic(publicKeySpec);
+
+        assertEquals(keyPair.getPrivate(), privateKey);
+        assertEquals(keyPair.getPublic(), publicKey);
+
+        assertEquals(keyPair.getPrivate(), keyFactory.translateKey(keyPair.getPrivate()));
+        assertEquals(
+                keyPair.getPrivate(),
+                keyFactory.translateKey(new TestPrivateKey(keyPair.getPrivate().getEncoded())));
+        assertEquals(keyPair.getPublic(), keyFactory.translateKey(keyPair.getPublic()));
+        assertEquals(keyPair.getPublic(),
+                     keyFactory.translateKey(new TestPublicKey(keyPair.getPublic().getEncoded())));
+    }
+
+    @Test
+    public void testVectorsFromRfc9909_works() throws Exception {
+        // Taken from RFC 9909, Section C.1 and C.2.
+        String pkcs8EncodedPrivateKeyBase64 =
+                "MFICAQAwCwYJYIZIAWUDBAMUBECiJjvKRYYINlIxYASVI9YhZ3+tkNUetgZ6Mn4N"
+                + "HmSlASuBCex3fKpOHwJMz8+Ul9mRgFCSgPQlavKwevgCibSU";
+        byte[] pkcs8EncodedPrivateKey = decodeBase64(pkcs8EncodedPrivateKeyBase64);
+
+        String x509EncodedPublicKeyBase64 =
+                "MDAwCwYJYIZIAWUDBAMUAyEAK4EJ7Hd8qk4fAkzPz5SX2ZGAUJKA9CVq8rB6+AKJ"
+                + "tJQ=";
+        byte[] x509EncodedPublicKey = decodeBase64(x509EncodedPublicKeyBase64);
+
+        byte[] rawPublicKey = decodeHex("2B8109EC777CAA4E1F024CCFCF9497D9"
+                                        + "9180509280F4256AF2B07AF80289B494");
+
+        byte[] rawPrivateKey = decodeHex("A2263BCA45860836523160049523D621"
+                                         + "677FAD90D51EB6067A327E0D1E64A501"
+                                         + "2B8109EC777CAA4E1F024CCFCF9497D9"
+                                         + "9180509280F4256AF2B07AF80289B494");
+
+        KeyFactory keyFactory = KeyFactory.getInstance("SLH-DSA-SHA2-128S", conscryptProvider);
+
+        PrivateKey privateKey =
+                keyFactory.generatePrivate(new PKCS8EncodedKeySpec(pkcs8EncodedPrivateKey));
+        PublicKey publicKey =
+                keyFactory.generatePublic(new X509EncodedKeySpec(x509EncodedPublicKey));
+
+        assertEquals("PKCS#8", privateKey.getFormat());
+        assertArrayEquals(pkcs8EncodedPrivateKey, privateKey.getEncoded());
+        assertEquals("X.509", publicKey.getFormat());
+        assertArrayEquals(x509EncodedPublicKey, publicKey.getEncoded());
+
+        EncodedKeySpec rawPrivateKeySpec = keyFactory.getKeySpec(privateKey, RawKeySpec.class);
+        assertArrayEquals(rawPrivateKey, rawPrivateKeySpec.getEncoded());
+
+        EncodedKeySpec rawPublicKeySpec = keyFactory.getKeySpec(publicKey, RawKeySpec.class);
+        assertArrayEquals(rawPublicKey, rawPublicKeySpec.getEncoded());
     }
 
     @Test
@@ -201,23 +445,25 @@ public class SlhDsaTest {
         List<TestVector> vectors = TestUtils.readTestVectors("crypto/slhdsa.txt");
 
         for (TestVector vector : vectors) {
-            String errMsg = vector.getString("name");
             String algorithm = vector.getString("algorithm");
             byte[] privateKey = vector.getBytes("private_key");
             byte[] publicKey = vector.getBytes("public_key");
             byte[] message = vector.getBytes("message");
             byte[] signature = vector.getBytes("signature");
 
-            assertEquals(errMsg + ", algorithm:", "SLH-DSA-SHA2-128S", algorithm);
+            if (!algorithm.equals("SLH-DSA-SHA2-128S")
+                && !algorithm.equals("SLH-DSA-SHA2-128S-WITH-SHA384")) {
+                throw new IllegalArgumentException("Unexpected algorithm: " + algorithm);
+            }
 
             KeyFactory keyFactory = KeyFactory.getInstance("SLH-DSA-SHA2-128S", conscryptProvider);
 
-            Signature signer = Signature.getInstance("SLH-DSA-SHA2-128S", conscryptProvider);
+            Signature signer = Signature.getInstance(algorithm, conscryptProvider);
             signer.initSign(keyFactory.generatePrivate(new RawKeySpec(privateKey)));
             signer.update(message);
             byte[] sig = signer.sign();
 
-            Signature verifier = Signature.getInstance("SLH-DSA-SHA2-128S", conscryptProvider);
+            Signature verifier = Signature.getInstance(algorithm, conscryptProvider);
             verifier.initVerify(keyFactory.generatePublic(new RawKeySpec(publicKey)));
             verifier.update(message);
             assertTrue(verifier.verify(sig));

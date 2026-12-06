@@ -74,9 +74,7 @@ import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
 
-/**
- * @hide This class is not part of the Android public SDK API
- */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @RunWith(Parameterized.class)
 public class ConscryptSocketTest {
     private static final long TIMEOUT_SECONDS = 5;
@@ -84,8 +82,8 @@ public class ConscryptSocketTest {
 
     /**
      * Factories for underlying sockets.
-     * @hide This class is not part of the Android public SDK API
      */
+    @android.annotation.Hide // This class is not part of the Android public SDK API
     public enum UnderlyingSocketType {
         NONE {
             @Override
@@ -141,16 +139,9 @@ public class ConscryptSocketTest {
 
     /**
      * Various factories for SSL server sockets.
-     * @hide This class is not part of the Android public SDK API
      */
+    @android.annotation.Hide // This class is not part of the Android public SDK API
     public enum SocketType {
-        FILE_DESCRIPTOR(false) {
-            @Override
-            void assertSocketType(Socket socket) {
-                assertTrue("Unexpected socket type: " + socket.getClass().getName(),
-                           socket instanceof ConscryptFileDescriptorSocket);
-            }
-        },
         ENGINE(true) {
             @Override
             void assertSocketType(Socket socket) {
@@ -208,9 +199,7 @@ public class ConscryptSocketTest {
         }
     }
 
-    /**
-     * @hide This class is not part of the Android public SDK API
-     */
+    @android.annotation.Hide // This class is not part of the Android public SDK API
     public enum ServerSocketType {
         PLAIN {
             @Override
@@ -232,17 +221,7 @@ public class ConscryptSocketTest {
 
     @Parameters(name = "{0} wrapping {1} connecting to {2}")
     public static Object[][] data() {
-        Object[][] fd_cases = new Object[][] {
-                {SocketType.FILE_DESCRIPTOR, UnderlyingSocketType.NONE, ServerSocketType.PLAIN},
-                {SocketType.FILE_DESCRIPTOR, UnderlyingSocketType.NONE, ServerSocketType.CHANNEL},
-                {SocketType.FILE_DESCRIPTOR, UnderlyingSocketType.PLAIN, ServerSocketType.PLAIN},
-                {SocketType.FILE_DESCRIPTOR, UnderlyingSocketType.PLAIN, ServerSocketType.CHANNEL},
-                {SocketType.FILE_DESCRIPTOR, UnderlyingSocketType.CHANNEL, ServerSocketType.PLAIN},
-                {SocketType.FILE_DESCRIPTOR, UnderlyingSocketType.CHANNEL, ServerSocketType.CHANNEL}
-                // Not supported: {SocketType.FILE_DESCRIPTOR, UnderlyingSocketType.SSL},
-        };
-
-        Object[][] engine_cases = new Object[][] {
+        return new Object[][] {
                 {SocketType.ENGINE, UnderlyingSocketType.NONE, ServerSocketType.PLAIN},
                 {SocketType.ENGINE, UnderlyingSocketType.NONE, ServerSocketType.CHANNEL},
                 {SocketType.ENGINE, UnderlyingSocketType.PLAIN, ServerSocketType.PLAIN},
@@ -251,12 +230,6 @@ public class ConscryptSocketTest {
                 {SocketType.ENGINE, UnderlyingSocketType.CHANNEL, ServerSocketType.CHANNEL},
                 {SocketType.ENGINE, UnderlyingSocketType.SSL, ServerSocketType.PLAIN},
                 {SocketType.ENGINE, UnderlyingSocketType.SSL, ServerSocketType.CHANNEL}};
-
-        if (TestUtils.isJavaVersion(17)) {
-            // FD Socket not feasible on Java 17+
-            return engine_cases;
-        }
-        return ArrayUtils.concat(fd_cases, engine_cases);
     }
 
     @Parameter public SocketType socketType;
@@ -484,8 +457,13 @@ public class ConscryptSocketTest {
 
         // By default, BoringSSL supports curves "X25519", "P-256" and "P-384".
         // X25519 gets priority, so that curve will be used in the handshake here.
-        assertEquals("X25519", connection.server.getCurveNameForTesting());
-        assertEquals("X25519", connection.client.getCurveNameForTesting());
+        // We also allow for X25519MLKEM768, as that may be the default in the future.
+        String serverCurve = connection.server.getCurveNameForTesting();
+        String clientCurve = connection.client.getCurveNameForTesting();
+        assertTrue("Unexpected server curve: " + serverCurve,
+                   serverCurve.equals("X25519") || serverCurve.equals("X25519MLKEM768"));
+        assertTrue("Unexpected client curve: " + clientCurve,
+                   clientCurve.equals("X25519") || clientCurve.equals("X25519MLKEM768"));
     }
 
     @Test

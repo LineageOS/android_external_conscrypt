@@ -21,7 +21,7 @@ import static libcore.net.NetworkSecurityPolicy.CERTIFICATE_TRANSPARENCY_REASON_
 import static libcore.net.NetworkSecurityPolicy.CERTIFICATE_TRANSPARENCY_REASON_SDK_TARGET_DEFAULT_ENABLED;
 import static libcore.net.NetworkSecurityPolicy.CERTIFICATE_TRANSPARENCY_REASON_UNKNOWN;
 
-import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.annotation.SystemApi;
@@ -42,17 +42,14 @@ import javax.net.ssl.X509TrustManager;
  *
  * <p>{@link #getConfigForHostname(String)} provides a means to obtain network security
  * configuration to be used for communicating with a specific hostname.</p>
- *
- * @hide
  */
-@FlaggedApi(com.android.org.conscrypt.net.flags.Flags.FLAG_NETWORK_SECURITY_CONFIG)
 @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
 public final class ApplicationConfig {
     private static ApplicationConfig sInstance;
     private static Object sLock = new Object();
 
     private Set<Pair<Domain, NetworkSecurityConfig>> mConfigs;
-    private NetworkSecurityConfig mDefaultConfig;
+    private NetworkSecurityConfig mBaseConfig;
     private NetworkSecurityConfig mLocalhostConfig;
     private X509TrustManager mTrustManager;
 
@@ -60,9 +57,7 @@ public final class ApplicationConfig {
     private boolean mInitialized;
     private final Object mLock = new Object();
 
-    /**
-     * @hide
-     */
+    @Hide
     public ApplicationConfig(ConfigSource configSource) {
         mConfigSource = configSource;
         mInitialized = false;
@@ -75,10 +70,7 @@ public final class ApplicationConfig {
 
     /**
      * Returns an {@link ApplicationConfig} based on the configuration for {@code packageName}.
-     *
-     * @hide
      */
-    @FlaggedApi(com.android.org.conscrypt.net.flags.Flags.FLAG_NETWORK_SECURITY_CONFIG)
     @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
     @NonNull
     public static ApplicationConfig createInstanceForPackage(@NonNull Context context,
@@ -91,10 +83,7 @@ public final class ApplicationConfig {
 
     /**
      * Returns a {@link NetworkSecurityPolicy} based on this application config.
-     *
-     * @hide
      */
-    @FlaggedApi(com.android.org.conscrypt.net.flags.Flags.FLAG_NETWORK_SECURITY_CONFIG)
     @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
     @NonNull
     public NetworkSecurityPolicy createNetworkSecurityPolicy() {
@@ -114,30 +103,16 @@ public final class ApplicationConfig {
                     "setNetworkSecurityPolicy cannot be called when per-domain "
                     + "configs are present");
         }
-        mDefaultConfig.setNetworkSecurityPolicy(policy);
+        mBaseConfig.setNetworkSecurityPolicy(policy);
     }
 
-    /**
-     * Get the {@link NetworkSecurityConfig} corresponding to the provided hostname.
-     * The most specific matching domain rule will be used. If no match exists
-     * and the hostname is considered to be localhost (according to {@link
-     * Domain#isLocalhost()}), the localhost configuration will be returned.
-     * Otherwise, the default configuration will be returned.
-     *
-     * {@code NetworkSecurityConfig} objects returned by this method can be safely cached for
-     * {@code hostname}. Subsequent calls with the same hostname will always return the same
-     * {@code NetworkSecurityConfig}.
-     *
-     * @return {@link NetworkSecurityConfig} to be used to determine
-     * the network security configuration for connections to {@code hostname}.
-     *
-     * @hide
-     */
-    public NetworkSecurityConfig getConfigForHostname(String hostname) {
-        ensureInitialized();
+    @Hide
+    public static NetworkSecurityConfig getConfigForHostname(
+            NetworkSecurityConfig baseConfig, NetworkSecurityConfig localhostConfig,
+            Set<Pair<Domain, NetworkSecurityConfig>> domainConfigs, String hostname) {
         if (hostname == null || hostname.isEmpty()
-            || (mConfigs == null && mLocalhostConfig == null)) {
-            return mDefaultConfig;
+            || (baseConfig == null && localhostConfig == null)) {
+            return baseConfig;
         }
         if (hostname.charAt(0) == '.') {
             throw new IllegalArgumentException("hostname must not begin with a .");
@@ -151,9 +126,9 @@ public final class ApplicationConfig {
         }
         // Find the Domain -> NetworkSecurityConfig entry with the most specific matching
         // Domain entry for hostname.
-        if (mConfigs != null) {
+        if (domainConfigs != null) {
             Pair<Domain, NetworkSecurityConfig> bestMatch = null;
-            for (Pair<Domain, NetworkSecurityConfig> entry : mConfigs) {
+            for (Pair<Domain, NetworkSecurityConfig> entry : domainConfigs) {
                 Domain domain = entry.first;
                 NetworkSecurityConfig config = entry.second;
                 // Check for an exact match.
@@ -175,11 +150,31 @@ public final class ApplicationConfig {
                 return bestMatch.second;
             }
         }
-        if (mLocalhostConfig != null && Domain.isLocalhost(hostname)) {
-            return mLocalhostConfig;
+        if (localhostConfig != null && Domain.isLocalhost(hostname)) {
+            return localhostConfig;
         }
         // If no match was found use the default configuration.
-        return mDefaultConfig;
+        return baseConfig;
+    }
+
+    /**
+     * Get the {@link NetworkSecurityConfig} corresponding to the provided hostname.
+     * The most specific matching domain rule will be used. If no match exists
+     * and the hostname is considered to be localhost (according to {@link
+     * Domain#isLocalhost()}), the localhost configuration will be returned.
+     * Otherwise, the default configuration will be returned.
+     *
+     * {@code NetworkSecurityConfig} objects returned by this method can be safely cached for
+     * {@code hostname}. Subsequent calls with the same hostname will always return the same
+     * {@code NetworkSecurityConfig}.
+     *
+     * @return {@link NetworkSecurityConfig} to be used to determine
+     * the network security configuration for connections to {@code hostname}.
+     */
+    @Hide
+    public NetworkSecurityConfig getConfigForHostname(String hostname) {
+        ensureInitialized();
+        return getConfigForHostname(mBaseConfig, mLocalhostConfig, mConfigs, hostname);
     }
 
     /**
@@ -192,13 +187,30 @@ public final class ApplicationConfig {
         return mTrustManager;
     }
 
+    @Hide
+    public NetworkSecurityConfig getBaseConfig() {
+        ensureInitialized();
+        return mBaseConfig;
+    }
+
+    @Hide
+    public NetworkSecurityConfig getLocalhostConfig() {
+        ensureInitialized();
+        return mLocalhostConfig;
+    }
+
+    @Hide
+    public Set<Pair<Domain, NetworkSecurityConfig>> getDomainConfigs() {
+        ensureInitialized();
+        return mConfigs;
+    }
+
     /**
      * Returns {@code true} if cleartext traffic is permitted for this application, which is the
      * case only if all configurations permit cleartext traffic. For finer-grained policy use
      * {@link #isCleartextTrafficPermitted(String)}.
-     *
-     * @hide
      */
+    @Hide
     public boolean isCleartextTrafficPermitted() {
         ensureInitialized();
         if (mConfigs != null) {
@@ -209,7 +221,7 @@ public final class ApplicationConfig {
             }
         }
 
-        return mDefaultConfig.isCleartextTrafficPermitted();
+        return mBaseConfig.isCleartextTrafficPermitted();
     }
 
     /**
@@ -229,16 +241,13 @@ public final class ApplicationConfig {
      * @param hostname hostname to check whether certificate transparency verification is required
      * @return {@code true} if certificate transparency verification is required and {@code false}
      *     otherwise
-     *
-     * @hide
      */
+    @Hide
     public boolean isCertificateTransparencyVerificationRequired(@NonNull String hostname) {
         return getConfigForHostname(hostname).isCertificateTransparencyVerificationRequired();
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public int getCertificateTransparencyVerificationReason(@NonNull String hostname) {
         if (NetworkSecurityConfig.certificateTransparencyVerificationRequiredDefault()) {
             return CERTIFICATE_TRANSPARENCY_REASON_SDK_TARGET_DEFAULT_ENABLED;
@@ -256,9 +265,7 @@ public final class ApplicationConfig {
         return getConfigForHostname(hostname).getDomainEncryptionMode();
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public void handleTrustStorageUpdate() {
         synchronized (mLock) {
             // If the config is uninitialized then there is no work to be done to handle an update,
@@ -266,7 +273,7 @@ public final class ApplicationConfig {
             if (!mInitialized) {
                 return;
             }
-            mDefaultConfig.handleTrustStorageUpdate();
+            mBaseConfig.handleTrustStorageUpdate();
             if (mConfigs != null) {
                 Set<NetworkSecurityConfig> updatedConfigs =
                         new HashSet<NetworkSecurityConfig>(mConfigs.size());
@@ -285,7 +292,7 @@ public final class ApplicationConfig {
                 return;
             }
             mConfigs = mConfigSource.getPerDomainConfigs();
-            mDefaultConfig = mConfigSource.getDefaultConfig();
+            mBaseConfig = mConfigSource.getBaseConfig();
             mLocalhostConfig = mConfigSource.getLocalhostConfig();
             mConfigSource = null;
             mTrustManager = new RootTrustManager(this);
@@ -293,18 +300,14 @@ public final class ApplicationConfig {
         }
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public static void setDefaultInstance(ApplicationConfig config) {
         synchronized (sLock) {
             sInstance = config;
         }
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     public static ApplicationConfig getDefaultInstance() {
         synchronized (sLock) {
             return sInstance;

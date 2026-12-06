@@ -71,6 +71,7 @@ import com.android.org.conscrypt.javax.net.ssl.SSLSessionTest;
 import com.android.org.conscrypt.javax.net.ssl.SSLSocketFactoryTest;
 import com.android.org.conscrypt.javax.net.ssl.SSLSocketTest;
 import com.android.org.conscrypt.javax.net.ssl.SSLSocketVersionCompatibilityTest;
+import com.android.org.conscrypt.javax.net.ssl.SslEngineAndSocketResumptionTest;
 import com.android.org.conscrypt.javax.net.ssl.TrustManagerFactoryTest;
 import com.android.org.conscrypt.javax.net.ssl.X509KeyManagerTest;
 import com.android.org.conscrypt.metrics.CipherSuiteTest;
@@ -81,9 +82,7 @@ import org.junit.BeforeClass;
 import org.junit.runner.RunWith;
 import org.junit.runners.Suite;
 
-/**
- * @hide This class is not part of the Android public SDK API
- */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @RunWith(Suite.class)
 @Suite.SuiteClasses({
         // org.conscrypt tests
@@ -108,6 +107,7 @@ import org.junit.runners.Suite;
         HpkeTestVectorsTest.class,
         KeySpecUtilTest.class,
         MlDsaTest.class,
+        MlKemTest.class,
         NativeCryptoArgTest.class,
         NativeCryptoTest.class,
         NativeSslTest.class,
@@ -116,6 +116,7 @@ import org.junit.runners.Suite;
         OpenSSLKeyTest.class,
         OpenSSLX509CertificateTest.class,
         PlatformTest.class,
+        SignatureThreadMisuseTest.class,
         SSLUtilsTest.class,
         ServerSessionContextTest.class,
         SlhDsaTest.class,
@@ -184,6 +185,7 @@ import org.junit.runners.Suite;
         SSLSocketFactoryTest.class,
         SSLSocketTest.class,
         SSLSocketVersionCompatibilityTest.class,
+        SslEngineAndSocketResumptionTest.class,
         TrustManagerFactoryTest.class,
         VeryBasicHttpServerTest.class,
         X509KeyManagerTest.class,

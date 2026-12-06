@@ -79,8 +79,8 @@ import javax.net.ssl.SSLSocketFactory;
 
 /**
  * Utility methods to support testing.
- * @hide This class is not part of the Android public SDK API
  */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 public final class TestUtils {
     public static final Charset UTF_8 = StandardCharsets.UTF_8;
     private static final String PROTOCOL_TLS_V1_3 = "TLSv1.3";
@@ -96,9 +96,7 @@ public final class TestUtils {
 
     static final String TEST_CIPHER = "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256";
 
-    /**
-     * @hide This class is not part of the Android public SDK API
-     */
+    @android.annotation.Hide // This class is not part of the Android public SDK API
     public enum BufferType {
         HEAP {
             @Override
@@ -212,7 +210,7 @@ public final class TestUtils {
         assumeClassAvailable("javax.crypto.AEADBadTagException");
     }
 
-    private static boolean isAndroid() {
+    public static boolean isAndroid() {
         try {
             Class.forName("android.app.Application", false, ClassLoader.getSystemClassLoader());
             return true;
@@ -414,20 +412,7 @@ public final class TestUtils {
     }
 
     static boolean getUseEngineSocketByDefault() {
-        try {
-            boolean sfDefault =
-                    getBooleanField("OpenSSLSocketFactoryImpl", "useEngineSocketByDefault");
-            boolean ssfDefault =
-                    getBooleanField("OpenSSLServerSocketFactoryImpl", "useEngineSocketByDefault");
-            if (sfDefault != ssfDefault) {
-                throw new IllegalStateException(
-                        "Socket factory and server socket factory must\n"
-                        + "use the same default implementation during testing");
-            }
-            return sfDefault;
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
+        return true;
     }
 
     static boolean getBooleanField(String className, String fieldName) throws Exception {
@@ -893,6 +878,16 @@ public final class TestUtils {
         return name.startsWith("macosx") || name.startsWith("osx");
     }
 
+    public static boolean isAndroidSdkGreater(int sdkVersion) {
+        try {
+            return (Boolean) conscryptClass("Platform")
+                    .getDeclaredMethod("isSdkGreater", int.class)
+                    .invoke(null, sdkVersion);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Reflection failure", e);
+        }
+    }
+
     public static void assumeXecClassesAvailable() {
         Assume.assumeTrue(findClass("java.security.spec.XECPrivateKeySpec") != null);
     }
@@ -925,10 +920,22 @@ public final class TestUtils {
         }
     }
 
-    // Just a Runnable which can throw exceptions.
     /**
-     * @hide This class is not part of the Android public SDK API
+     * Best-effort check that this is running under TSAN. Returns false if not running under TSAN
+     * or when running outside Google.
      */
+    public static boolean isTsan() {
+        try {
+            return (Boolean) Class.forName("com.google.devtools.java.sanitizers.Sanitizers")
+                    .getMethod("runningWithTsan")
+                    .invoke(null);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    // Just a Runnable which can throw exceptions.
+    @android.annotation.Hide // This class is not part of the Android public SDK API
     @FunctionalInterface
     public interface ThrowingRunnable {
         void run() throws Exception;

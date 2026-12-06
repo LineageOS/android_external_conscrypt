@@ -31,8 +31,8 @@ import javax.crypto.spec.SecretKeySpec;
  * <p>
  * Each invocation of expand or extract uses a new Mac instance and so instances
  * of Hkdf are thread-safe.</p>
- * @hide This class is not part of the Android public SDK API
  */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 public final class Hkdf {
     // HMAC algorithm to use.
     private final String hmacName;
@@ -96,7 +96,7 @@ public final class Hkdf {
         Objects.requireNonNull(prk);
         Objects.requireNonNull(info);
         Preconditions.checkArgument(length >= 0, "Negative length");
-        Preconditions.checkArgument(length < 255 * getMacLength(), "Length too long");
+        Preconditions.checkArgument(length <= 255 * getMacLength(), "Length too long");
         Mac mac = getMac(prk);
         int macLength = getMacLength();
 

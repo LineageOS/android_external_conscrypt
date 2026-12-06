@@ -30,9 +30,10 @@ import javax.net.ssl.SSLSession;
 /**
  * Public shim allowing us to stay backward-compatible with legacy applications which were using
  * Conscrypt's extended socket API before the introduction of the {@link Conscrypt} class.
- * @hide This class is not part of the Android public SDK API
  */
+@android.annotation.SystemApi(client = android.annotation.SystemApi.Client.MODULE_LIBRARIES)
 @libcore.api.CorePlatformApi(status = libcore.api.CorePlatformApi.Status.STABLE)
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @Internal
 public abstract class OpenSSLSocketImpl extends AbstractConscryptSocket {
     OpenSSLSocketImpl() throws IOException {}
@@ -66,13 +67,11 @@ public abstract class OpenSSLSocketImpl extends AbstractConscryptSocket {
         return super.getHostname();
     }
 
-    @android.compat.annotation.UnsupportedAppUsage(
-            maxTargetSdk = dalvik.annotation.compat.VersionCodes.Q,
-            publicAlternatives = "Use {@code javax.net.ssl.SSLParameters#setServerNames}.")
+    @android.compat.annotation.UnsupportedAppUsage(maxTargetSdk = dalvik.annotation.compat.VersionCodes.Q, publicAlternatives = "Use {@code javax.net.ssl.SSLParameters#setServerNames}.")
+    @android.annotation.SystemApi(client = android.annotation.SystemApi.Client.MODULE_LIBRARIES)
     @libcore.api.CorePlatformApi(status = libcore.api.CorePlatformApi.Status.STABLE)
     @Override
-    public void
-    setHostname(String hostname) {
+    public void setHostname(String hostname) {
         super.setHostname(hostname);
     }
 
@@ -88,6 +87,7 @@ public abstract class OpenSSLSocketImpl extends AbstractConscryptSocket {
     }
 
     @android.compat.annotation.UnsupportedAppUsage(maxTargetSdk = 30, trackingBug = 170729553)
+    @android.annotation.SystemApi(client = android.annotation.SystemApi.Client.MODULE_LIBRARIES)
     @libcore.api.CorePlatformApi(status = libcore.api.CorePlatformApi.Status.STABLE)
     @Override
     public void setSoWriteTimeout(int writeTimeoutMilliseconds) throws SocketException {
@@ -101,6 +101,7 @@ public abstract class OpenSSLSocketImpl extends AbstractConscryptSocket {
     }
 
     @android.compat.annotation.UnsupportedAppUsage(maxTargetSdk = 30, trackingBug = 170729553)
+    @android.annotation.SystemApi(client = android.annotation.SystemApi.Client.MODULE_LIBRARIES)
     @libcore.api.CorePlatformApi(status = libcore.api.CorePlatformApi.Status.STABLE)
     @Override
     public void setHandshakeTimeout(int handshakeTimeoutMilliseconds) throws SocketException {
@@ -109,17 +110,15 @@ public abstract class OpenSSLSocketImpl extends AbstractConscryptSocket {
 
     @Override public abstract SSLSession getHandshakeSession();
 
-    @android.compat.annotation.UnsupportedAppUsage(
-            maxTargetSdk = dalvik.annotation.compat.VersionCodes.Q,
-            publicAlternatives = "Use {@link android.net.ssl.SSLSockets#setUseSessionTickets}.")
+    @android.compat.annotation.UnsupportedAppUsage(maxTargetSdk = dalvik.annotation.compat.VersionCodes.Q, publicAlternatives = "Use {@link android.net.ssl.SSLSockets#setUseSessionTickets}.")
+    @android.annotation.SystemApi(client = android.annotation.SystemApi.Client.MODULE_LIBRARIES)
     @libcore.api.CorePlatformApi(status = libcore.api.CorePlatformApi.Status.STABLE)
-    @Override
-    public abstract void
-    setUseSessionTickets(boolean useSessionTickets);
+    @Override public abstract void setUseSessionTickets(boolean useSessionTickets);
 
     @Override public abstract void setEchConfigList(byte[] echConfigList);
 
     @android.compat.annotation.UnsupportedAppUsage(maxTargetSdk = 30, trackingBug = 170729553)
+    @android.annotation.SystemApi(client = android.annotation.SystemApi.Client.MODULE_LIBRARIES)
     @libcore.api.CorePlatformApi(status = libcore.api.CorePlatformApi.Status.STABLE)
     public abstract void setChannelIdPrivateKey(PrivateKey privateKey);
 
@@ -127,6 +126,7 @@ public abstract class OpenSSLSocketImpl extends AbstractConscryptSocket {
      * @deprecated NPN is not supported
      */
     @android.compat.annotation.UnsupportedAppUsage
+    @android.annotation.SystemApi(client = android.annotation.SystemApi.Client.MODULE_LIBRARIES)
     @libcore.api.CorePlatformApi(status = libcore.api.CorePlatformApi.Status.STABLE)
     @Deprecated
     @SuppressWarnings("InlineMeSuggester")
@@ -138,6 +138,7 @@ public abstract class OpenSSLSocketImpl extends AbstractConscryptSocket {
      * @deprecated NPN is not supported
      */
     @android.compat.annotation.UnsupportedAppUsage
+    @android.annotation.SystemApi(client = android.annotation.SystemApi.Client.MODULE_LIBRARIES)
     @libcore.api.CorePlatformApi(status = libcore.api.CorePlatformApi.Status.STABLE)
     @Deprecated
     @SuppressWarnings("InlineMeSuggester")
@@ -146,48 +147,39 @@ public abstract class OpenSSLSocketImpl extends AbstractConscryptSocket {
     /**
      * @deprecated use {@link #setApplicationProtocols(String[])} instead.
      */
-    @android.compat.annotation.UnsupportedAppUsage(
-            maxTargetSdk = dalvik.annotation.compat.VersionCodes.Q,
-            publicAlternatives =
-                    "Use {@code "
-                    + "javax.net.ssl.SSLParameters#setApplicationProtocols(java.lang.String[])}.")
+    @android.compat.annotation.UnsupportedAppUsage(maxTargetSdk = dalvik.annotation.compat.VersionCodes.Q, publicAlternatives = "Use {@code javax.net.ssl.SSLParameters#setApplicationProtocols(java.lang.String[])}.")
     @Override
     @Deprecated
-    public final void
-    setAlpnProtocols(String[] alpnProtocols) {
+    public final void setAlpnProtocols(String[] alpnProtocols) {
         setApplicationProtocols(alpnProtocols == null ? EmptyArray.STRING : alpnProtocols);
     }
 
     /**
      * @deprecated use {@link #getApplicationProtocol()} instead.
      */
-    @android.compat.annotation.UnsupportedAppUsage(
-            maxTargetSdk = dalvik.annotation.compat.VersionCodes.Q,
-            publicAlternatives = "Use {@code javax.net.ssl.SSLSocket#getApplicationProtocol()}.")
+    @android.compat.annotation.UnsupportedAppUsage(maxTargetSdk = dalvik.annotation.compat.VersionCodes.Q, publicAlternatives = "Use {@code javax.net.ssl.SSLSocket#getApplicationProtocol()}.")
+    @android.annotation.SystemApi(client = android.annotation.SystemApi.Client.MODULE_LIBRARIES)
     @libcore.api.CorePlatformApi(status = libcore.api.CorePlatformApi.Status.STABLE)
     @Override
     @Deprecated
-    public final byte[]
-    getAlpnSelectedProtocol() {
+    public final byte[] getAlpnSelectedProtocol() {
         return SSLUtils.toProtocolBytes(getApplicationProtocol());
     }
 
     /**
      * @deprecated Use {@link #setAlpnProtocols(String[])} instead.
      */
-    @android.compat.annotation.UnsupportedAppUsage(
-            maxTargetSdk = dalvik.annotation.compat.VersionCodes.Q,
-            publicAlternatives =
-                    "Use {@code "
-                    + "javax.net.ssl.SSLParameters#setApplicationProtocols(java.lang.String[])}.")
+    @android.compat.annotation.UnsupportedAppUsage(maxTargetSdk = dalvik.annotation.compat.VersionCodes.Q, publicAlternatives = "Use {@code javax.net.ssl.SSLParameters#setApplicationProtocols(java.lang.String[])}.")
+    @android.annotation.SystemApi(client = android.annotation.SystemApi.Client.MODULE_LIBRARIES)
     @libcore.api.CorePlatformApi(status = libcore.api.CorePlatformApi.Status.STABLE)
     @Override
     @Deprecated
-    public final void
-    setAlpnProtocols(byte[] protocols) {
+    public final void setAlpnProtocols(byte[] protocols) {
         setApplicationProtocols(
                 SSLUtils.decodeProtocols(protocols == null ? EmptyArray.BYTE : protocols));
     }
+
+    @Override public abstract void setNamedGroups(String[] namedGroups);
 
     @Override public abstract String getCurveNameForTesting();
 }

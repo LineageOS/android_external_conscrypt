@@ -32,8 +32,8 @@ import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Generic base classe for Diffie-Hellman style key agreement backed by the OpenSSL engine.
- * @hide This class is not part of the Android public SDK API
  */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @Internal
 public abstract class OpenSSLBaseDHKeyAgreement<T> extends KeyAgreementSpi {
     /** OpenSSL handle of the private key. Only available after the engine has been initialized. */
@@ -78,7 +78,7 @@ public abstract class OpenSSLBaseDHKeyAgreement<T> extends KeyAgreementSpi {
         } else if (actualResultLength < mExpectedResultLength) {
             // The output is shorter than expected -- use only what's produced by the engine
             result = new byte[actualResultLength];
-            System.arraycopy(buffer, 0, mResult, 0, mResult.length);
+            System.arraycopy(buffer, 0, result, 0, result.length);
         } else {
             // The output is longer than expected
             throw new RuntimeException("Engine produced a longer than expected result. Expected: "

@@ -27,7 +27,6 @@ import android.system.StructTimeval;
 import com.android.org.conscrypt.NativeCrypto;
 import com.android.org.conscrypt.ct.CertificateTransparency;
 import com.android.org.conscrypt.ct.LogStore;
-import com.android.org.conscrypt.ct.LogStoreImplv2;
 import com.android.org.conscrypt.ct.LogStoreImplv3;
 import com.android.org.conscrypt.ct.Policy;
 import com.android.org.conscrypt.ct.PolicyImpl;
@@ -86,11 +85,7 @@ import javax.net.ssl.StandardConstants;
 import javax.net.ssl.X509ExtendedTrustManager;
 import javax.net.ssl.X509TrustManager;
 
-import sun.security.x509.AlgorithmId;
-
-/**
- * @hide This class is not part of the Android public SDK API
- */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @Internal
 final public class Platform {
     private static class NoPreloadHolder {
@@ -179,6 +174,21 @@ final public class Platform {
         }
     }
 
+    public static void setSSLParameters(SSLParameters params, SSLParametersImpl impl) {
+        impl.setEndpointIdentificationAlgorithm(params.getEndpointIdentificationAlgorithm());
+        impl.setUseCipherSuitesOrder(params.getUseCipherSuitesOrder());
+
+        try {
+            Method getNamedGroupsMethod = params.getClass().getMethod("getNamedGroups");
+            impl.setNamedGroups((String[]) getNamedGroupsMethod.invoke(params));
+        } catch (NoSuchMethodException | IllegalArgumentException | IllegalAccessException
+                 | InvocationTargetException e) {
+            // Do nothing.
+        }
+
+        impl.setApplicationProtocols(params.getApplicationProtocols());
+    }
+
     static void setSSLParameters(SSLParameters params, SSLParametersImpl impl,
                                  AbstractConscryptSocket socket) {
         impl.setEndpointIdentificationAlgorithm(params.getEndpointIdentificationAlgorithm());
@@ -202,6 +212,22 @@ final public class Platform {
             }
         }
         impl.setApplicationProtocols(params.getApplicationProtocols());
+    }
+
+    public static void getSSLParameters(SSLParameters params, SSLParametersImpl impl) {
+        params.setEndpointIdentificationAlgorithm(impl.getEndpointIdentificationAlgorithm());
+        params.setUseCipherSuitesOrder(impl.getUseCipherSuitesOrder());
+
+        try {
+            Method setNamedGroupsMethod =
+                    params.getClass().getMethod("setNamedGroups", String[].class);
+            setNamedGroupsMethod.invoke(params, (Object) impl.getNamedGroups());
+        } catch (NoSuchMethodException | IllegalArgumentException | IllegalAccessException
+                 | InvocationTargetException e) {
+            // Do nothing.
+        }
+
+        params.setApplicationProtocols(impl.getApplicationProtocols());
     }
 
     static void getSSLParameters(SSLParameters params, SSLParametersImpl impl,
@@ -389,48 +415,6 @@ final public class Platform {
         return new Java8EngineSocket(socket, hostname, port, autoClose, sslParameters);
     }
 
-    static ConscryptFileDescriptorSocket createFileDescriptorSocket(SSLParametersImpl sslParameters)
-            throws IOException {
-        return new Java8FileDescriptorSocket(sslParameters);
-    }
-
-    static ConscryptFileDescriptorSocket createFileDescriptorSocket(String hostname, int port,
-                                                                    SSLParametersImpl sslParameters)
-            throws IOException {
-        return new Java8FileDescriptorSocket(hostname, port, sslParameters);
-    }
-
-    static ConscryptFileDescriptorSocket createFileDescriptorSocket(InetAddress address, int port,
-                                                                    SSLParametersImpl sslParameters)
-            throws IOException {
-        return new Java8FileDescriptorSocket(address, port, sslParameters);
-    }
-
-    static ConscryptFileDescriptorSocket createFileDescriptorSocket(String hostname, int port,
-                                                                    InetAddress clientAddress,
-                                                                    int clientPort,
-                                                                    SSLParametersImpl sslParameters)
-            throws IOException {
-        return new Java8FileDescriptorSocket(hostname, port, clientAddress, clientPort,
-                                             sslParameters);
-    }
-
-    static ConscryptFileDescriptorSocket createFileDescriptorSocket(InetAddress address, int port,
-                                                                    InetAddress clientAddress,
-                                                                    int clientPort,
-                                                                    SSLParametersImpl sslParameters)
-            throws IOException {
-        return new Java8FileDescriptorSocket(address, port, clientAddress, clientPort,
-                                             sslParameters);
-    }
-
-    static ConscryptFileDescriptorSocket createFileDescriptorSocket(Socket socket, String hostname,
-                                                                    int port, boolean autoClose,
-                                                                    SSLParametersImpl sslParameters)
-            throws IOException {
-        return new Java8FileDescriptorSocket(socket, hostname, port, autoClose, sslParameters);
-    }
-
     /**
      * Wrap the SocketFactory with the platform wrapper if needed for compatability.
      * For the platform-bundled library we never need to wrap.
@@ -497,17 +481,6 @@ final public class Platform {
 
     static void blockGuardOnNetwork() {
         BlockGuard.getThreadPolicy().onNetwork();
-    }
-
-    /**
-     * OID to Algorithm Name mapping.
-     */
-    static String oidToAlgorithmName(String oid) {
-        try {
-            return AlgorithmId.get(oid).getName();
-        } catch (NoSuchAlgorithmException e) {
-            return oid;
-        }
     }
 
     /**
@@ -595,12 +568,8 @@ final public class Platform {
     static CertificateTransparency newDefaultCertificateTransparency(
             Supplier<NetworkSecurityPolicy> policySupplier) {
         com.android.org.conscrypt.ct.Policy policy = new com.android.org.conscrypt.ct.PolicyImpl();
-        com.android.org.conscrypt.ct.LogStore logStore;
-        if (com.android.org.conscrypt.net.flags.Flags.ctCompatVersion3()) {
-            logStore = new com.android.org.conscrypt.ct.LogStoreImplv3(policy);
-        } else {
-            logStore = new com.android.org.conscrypt.ct.LogStoreImplv2(policy);
-        }
+        com.android.org.conscrypt.ct.LogStore logStore =
+                new com.android.org.conscrypt.ct.LogStoreImplv3(policy);
         com.android.org.conscrypt.ct.Verifier verifier =
                 new com.android.org.conscrypt.ct.Verifier(logStore);
         return new CertificateTransparency(logStore, policy, verifier, getStatsLog(),

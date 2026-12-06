@@ -21,8 +21,8 @@ import com.android.org.conscrypt.Platform;
 
 /**
  * Reflection wrapper around android.util.StatsEvent.
- * @hide This class is not part of the Android public SDK API
  */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @Internal
 public class ReflexiveStatsEvent {
     private static final OptionalMethod newBuilder;
@@ -89,14 +89,13 @@ public class ReflexiveStatsEvent {
         return builder.build();
     }
 
-    /**
-     * @hide This class is not part of the Android public SDK API
-     */
+    @android.annotation.Hide // This class is not part of the Android public SDK API
     public static final class Builder {
         private static final Class<?> c_statsEvent_Builder;
         private static final OptionalMethod setAtomId;
         private static final OptionalMethod writeBoolean;
         private static final OptionalMethod writeInt;
+        private static final OptionalMethod writeLong;
         private static final OptionalMethod build;
         private static final OptionalMethod usePooledBuffer;
         private static final OptionalMethod writeIntArray;
@@ -106,6 +105,7 @@ public class ReflexiveStatsEvent {
             setAtomId = new OptionalMethod(c_statsEvent_Builder, "setAtomId", int.class);
             writeBoolean = new OptionalMethod(c_statsEvent_Builder, "writeBoolean", boolean.class);
             writeInt = new OptionalMethod(c_statsEvent_Builder, "writeInt", int.class);
+            writeLong = new OptionalMethod(c_statsEvent_Builder, "writeLong", long.class);
             build = new OptionalMethod(c_statsEvent_Builder, "build");
             usePooledBuffer = new OptionalMethod(c_statsEvent_Builder, "usePooledBuffer");
             writeIntArray = new OptionalMethod(c_statsEvent_Builder, "writeIntArray", int[].class);
@@ -137,6 +137,11 @@ public class ReflexiveStatsEvent {
 
         public Builder writeInt(final int value) {
             writeInt.invoke(this.builder, value);
+            return this;
+        }
+
+        public Builder writeLong(final long value) {
+            writeLong.invoke(this.builder, value);
             return this;
         }
 

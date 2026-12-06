@@ -17,8 +17,6 @@
 
 package com.android.org.conscrypt;
 
-import java.lang.reflect.Constructor;
-import java.lang.reflect.InvocationTargetException;
 import java.security.InvalidKeyException;
 import java.security.Key;
 import java.security.KeyFactorySpi;
@@ -29,12 +27,9 @@ import java.security.spec.InvalidKeySpecException;
 import java.security.spec.KeySpec;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
-import java.util.Arrays;
 
-/**
- * An implementation of a {@link KeyFactorySpi} for MLDSA keys based on BoringSSL.
- * @hide This class is not part of the Android public SDK API
- */
+/** An implementation of a {@link KeyFactorySpi} for MLDSA keys based on BoringSSL. */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @Internal
 public abstract class OpenSslMlDsaKeyFactory extends KeyFactorySpi {
     private final MlDsaAlgorithm defaultAlgorithm;
@@ -45,25 +40,34 @@ public abstract class OpenSslMlDsaKeyFactory extends KeyFactorySpi {
 
     abstract boolean supportsAlgorithm(MlDsaAlgorithm algorithm);
 
-    /**
-     * ML-DSA
-     * @hide This class is not part of the Android public SDK API
-     */
+    /** ML-DSA */
+    @android.annotation.Hide // This class is not part of the Android public SDK API
     public static class MlDsa extends OpenSslMlDsaKeyFactory {
         public MlDsa() {
             super(MlDsaAlgorithm.ML_DSA_65);
         }
         @Override
         boolean supportsAlgorithm(MlDsaAlgorithm algorithm) {
-            return algorithm.equals(MlDsaAlgorithm.ML_DSA_65)
+            return algorithm.equals(MlDsaAlgorithm.ML_DSA_44)
+                    || algorithm.equals(MlDsaAlgorithm.ML_DSA_65)
                     || algorithm.equals(MlDsaAlgorithm.ML_DSA_87);
         }
     }
 
-    /**
-     * ML-DSA-65
-     * @hide This class is not part of the Android public SDK API
-     */
+    /** ML-DSA-44 */
+    @android.annotation.Hide // This class is not part of the Android public SDK API
+    public static class MlDsa44 extends OpenSslMlDsaKeyFactory {
+        public MlDsa44() {
+            super(MlDsaAlgorithm.ML_DSA_44);
+        }
+        @Override
+        boolean supportsAlgorithm(MlDsaAlgorithm algorithm) {
+            return algorithm.equals(MlDsaAlgorithm.ML_DSA_44);
+        }
+    }
+
+    /** ML-DSA-65 */
+    @android.annotation.Hide // This class is not part of the Android public SDK API
     public static class MlDsa65 extends OpenSslMlDsaKeyFactory {
         public MlDsa65() {
             super(MlDsaAlgorithm.ML_DSA_65);
@@ -74,10 +78,8 @@ public abstract class OpenSslMlDsaKeyFactory extends KeyFactorySpi {
         }
     }
 
-    /**
-     * ML-DSA-87
-     * @hide This class is not part of the Android public SDK API
-     */
+    /** ML-DSA-87 */
+    @android.annotation.Hide // This class is not part of the Android public SDK API
     public static class MlDsa87 extends OpenSslMlDsaKeyFactory {
         public MlDsa87() {
             super(MlDsaAlgorithm.ML_DSA_87);
@@ -105,7 +107,9 @@ public abstract class OpenSslMlDsaKeyFactory extends KeyFactorySpi {
 
     static MlDsaAlgorithm getMlDsaAlgorithm(OpenSSLKey key) {
         int keyType = NativeCrypto.EVP_PKEY_type(key.getNativeRef());
-        if (keyType == NativeConstants.EVP_PKEY_ML_DSA_65) {
+        if (keyType == NativeConstants.EVP_PKEY_ML_DSA_44) {
+            return MlDsaAlgorithm.ML_DSA_44;
+        } else if (keyType == NativeConstants.EVP_PKEY_ML_DSA_65) {
             return MlDsaAlgorithm.ML_DSA_65;
         } else if (keyType == NativeConstants.EVP_PKEY_ML_DSA_87) {
             return MlDsaAlgorithm.ML_DSA_87;
@@ -115,7 +119,9 @@ public abstract class OpenSslMlDsaKeyFactory extends KeyFactorySpi {
     }
 
     static int getPKeyType(MlDsaAlgorithm algorithm) {
-        if (algorithm == MlDsaAlgorithm.ML_DSA_65) {
+        if (algorithm == MlDsaAlgorithm.ML_DSA_44) {
+            return NativeConstants.EVP_PKEY_ML_DSA_44;
+        } else if (algorithm == MlDsaAlgorithm.ML_DSA_65) {
             return NativeConstants.EVP_PKEY_ML_DSA_65;
         } else if (algorithm == MlDsaAlgorithm.ML_DSA_87) {
             return NativeConstants.EVP_PKEY_ML_DSA_87;
@@ -146,7 +152,7 @@ public abstract class OpenSslMlDsaKeyFactory extends KeyFactorySpi {
                                               + keySpec.getClass().getName());
         }
         EncodedKeySpec encodedKeySpec = (EncodedKeySpec) keySpec;
-        if (encodedKeySpec.getFormat().equalsIgnoreCase("raw")) {
+        if (AddressUtils.asciiEqualsIgnoreCase(encodedKeySpec.getFormat(), "raw")) {
             byte[] raw = encodedKeySpec.getEncoded();
             return makePublicKeyFromRaw(raw, defaultAlgorithm);
         }
@@ -157,13 +163,14 @@ public abstract class OpenSslMlDsaKeyFactory extends KeyFactorySpi {
         try {
             OpenSSLKey key = new OpenSSLKey(NativeCrypto.EVP_PKEY_from_subject_public_key_info(
                     encoded,
-                    new int[] {NativeConstants.EVP_PKEY_ML_DSA_65,
+                    new int[] {NativeConstants.EVP_PKEY_ML_DSA_44,
+                               NativeConstants.EVP_PKEY_ML_DSA_65,
                                NativeConstants.EVP_PKEY_ML_DSA_87}));
             return makePublicKey(key);
         } catch (OpenSSLX509CertificateFactory.ParsingException e) {
-            throw new InvalidKeySpecException(
-                    "Unable to parse key. Only ML-DSA-65 and ML-DSA-87 are currently supported.",
-                    e);
+            throw new InvalidKeySpecException("Unable to parse key. Only ML-DSA-44, ML-DSA-65 and "
+                                                      + "ML-DSA-87 are currently supported.",
+                                              e);
         }
     }
 
@@ -216,14 +223,15 @@ public abstract class OpenSslMlDsaKeyFactory extends KeyFactorySpi {
         try {
             OpenSSLKey key = new OpenSSLKey(NativeCrypto.EVP_PKEY_from_private_key_info(
                     encoded,
-                    new int[] {NativeConstants.EVP_PKEY_ML_DSA_65,
+                    new int[] {NativeConstants.EVP_PKEY_ML_DSA_44,
+                               NativeConstants.EVP_PKEY_ML_DSA_65,
                                NativeConstants.EVP_PKEY_ML_DSA_87}));
             return makePrivateKey(key);
         } catch (OpenSSLX509CertificateFactory.ParsingException e) {
             throw new InvalidKeySpecException(
-                    "Unable to parse key. Only ML-DSA-65 and ML-DSA-87 are currently supported. "
-                            + "Please use ML-DSA 'seed format' as specified and recommended "
-                            + "in RFC 9881.",
+                    "Unable to parse key. Only ML-DSA-44, ML-DSA-65 and ML-DSA-87 are currently "
+                            + "supported. Please use ML-DSA 'seed format' as specified and "
+                            + "recommended in RFC 9881.",
                     e);
         }
     }

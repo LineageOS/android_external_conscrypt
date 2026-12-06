@@ -24,8 +24,6 @@ import java.nio.ByteBuffer;
 
 /**
  * Utility methods for dealing with arrays of ByteBuffers.
- *
- * @hide This class is not part of the Android public SDK API
  */
 public final class BufferUtils {
     private BufferUtils() {}
@@ -105,8 +103,7 @@ public final class BufferUtils {
      * {@code consume()} method.
      *
      */
-    public static ByteBuffer copyNoConsume(ByteBuffer[] buffers, ByteBuffer destination,
-                                           int maxAmount) {
+    public static ByteBuffer copyNoConsume(ByteBuffer[] buffers, ByteBuffer destination, int maxAmount) {
         checkArgument(destination.remaining() >= maxAmount, "Destination buffer too small");
         int needed = maxAmount;
         for (ByteBuffer buffer : buffers) {

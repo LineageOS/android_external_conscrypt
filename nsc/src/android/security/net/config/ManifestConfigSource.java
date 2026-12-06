@@ -16,23 +16,21 @@
 
 package android.security.net.config;
 
-import static android.security.Flags.deprecateUsesCleartextTraffic2;
-
 import static com.android.org.conscrypt.net.flags.Flags.networkSecurityConfigLocalhost;
 
-import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.app.compat.CompatChanges;
 import android.compat.annotation.ChangeId;
-import android.compat.annotation.Overridable;
-import android.compat.annotation.Disabled;
+import android.compat.annotation.EnabledAfter;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
+import android.os.Build;
 import android.util.Log;
 import android.util.Pair;
 
 import java.util.Set;
 
-/** @hide */
+@Hide
 public class ManifestConfigSource implements ConfigSource {
     private static final boolean DBG = false;
     private static final String LOG_TAG = "NetworkSecurityConfig";
@@ -48,7 +46,7 @@ public class ManifestConfigSource implements ConfigSource {
      * cleartext traffic via their Network Security Config.
      */
     @ChangeId
-    @Disabled
+    @EnabledAfter(targetSdkVersion = Build.VERSION_CODES.CINNAMON_BUN)
     static final long DEPRECATE_USES_CLEARTEXT_TRAFFIC = 415007211L;
 
     public ManifestConfigSource(Context context) {
@@ -57,25 +55,19 @@ public class ManifestConfigSource implements ConfigSource {
         mApplicationInfo = new ApplicationInfo(context.getApplicationInfo());
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     @Override
     public Set<Pair<Domain, NetworkSecurityConfig>> getPerDomainConfigs() {
         return getConfigSource().getPerDomainConfigs();
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     @Override
-    public NetworkSecurityConfig getDefaultConfig() {
-        return getConfigSource().getDefaultConfig();
+    public NetworkSecurityConfig getBaseConfig() {
+        return getConfigSource().getBaseConfig();
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     @Override
     public NetworkSecurityConfig getLocalhostConfig() {
         return getConfigSource().getLocalhostConfig();
@@ -86,9 +78,7 @@ public class ManifestConfigSource implements ConfigSource {
             if (mConfigSource != null) {
                 return mConfigSource;
             }
-            int configResource = (android.security.Flags.conscryptNetworkSecurityConfig())
-                    ? mApplicationInfo.getNetworkSecurityConfigResourceId()
-                    : 0;
+            int configResource = mApplicationInfo.getNetworkSecurityConfigResourceId();
             ConfigSource source;
             if (configResource != 0) {
                 boolean debugBuild =
@@ -112,8 +102,20 @@ public class ManifestConfigSource implements ConfigSource {
                 boolean usesCleartextTraffic =
                         (mApplicationInfo.flags & ApplicationInfo.FLAG_USES_CLEARTEXT_TRAFFIC) != 0
                         && !mApplicationInfo.isInstantApp();
-                if (CompatChanges.isChangeEnabled(DEPRECATE_USES_CLEARTEXT_TRAFFIC)
-                    && deprecateUsesCleartextTraffic2()) {
+                boolean isDeprecationEnabled;
+                if (mApplicationInfo.uid == android.os.Process.myUid()) {
+                    isDeprecationEnabled =
+                            CompatChanges.isChangeEnabled(DEPRECATE_USES_CLEARTEXT_TRAFFIC);
+                } else {
+                    try {
+                        isDeprecationEnabled = CompatChanges.isChangeEnabled(
+                                DEPRECATE_USES_CLEARTEXT_TRAFFIC, mApplicationInfo.uid);
+                    } catch (RuntimeException e) {
+                        isDeprecationEnabled = mApplicationInfo.targetSdkVersion
+                                > Build.VERSION_CODES.CINNAMON_BUN;
+                    }
+                }
+                if (isDeprecationEnabled) {
                     usesCleartextTraffic = false;
                 }
                 source = new DefaultConfigSource(usesCleartextTraffic, mApplicationInfo);
@@ -124,23 +126,23 @@ public class ManifestConfigSource implements ConfigSource {
     }
 
     private static final class DefaultConfigSource implements ConfigSource {
-        private final NetworkSecurityConfig mDefaultConfig;
+        private final NetworkSecurityConfig mBaseConfig;
         private final NetworkSecurityConfig mLocalhostConfig;
 
         DefaultConfigSource(boolean usesCleartextTraffic, ApplicationInfo info) {
-            mDefaultConfig = NetworkSecurityConfig.getDefaultBuilder(info)
-                                     .setCleartextTrafficPermitted(usesCleartextTraffic)
-                                     .build();
+            mBaseConfig = NetworkSecurityConfig.createBaseConfigBuilder(info)
+                                  .setCleartextTrafficPermitted(usesCleartextTraffic)
+                                  .build();
             if (networkSecurityConfigLocalhost()) {
-                mLocalhostConfig = NetworkSecurityConfig.getLocalhostBuilder().build();
+                mLocalhostConfig = NetworkSecurityConfig.createLocalhostConfig();
             } else {
                 mLocalhostConfig = null;
             }
         }
 
         @Override
-        public NetworkSecurityConfig getDefaultConfig() {
-            return mDefaultConfig;
+        public NetworkSecurityConfig getBaseConfig() {
+            return mBaseConfig;
         }
 
         @Override

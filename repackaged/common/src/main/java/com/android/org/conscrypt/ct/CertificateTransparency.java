@@ -32,8 +32,8 @@ import java.util.function.Supplier;
 /**
  * Certificate Transparency subsystem. The implementation contains references
  * to its log store, its policy and its verifier.
- * @hide This class is not part of the Android public SDK API
  */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @Internal
 public class CertificateTransparency {
     private LogStore logStore;
@@ -73,7 +73,6 @@ public class CertificateTransparency {
                                                 getVerificationReason(host));
             return;
         }
-
         VerificationResult result;
         try {
             result = verifier.verifySignedCertificateTimestamps(chain, tlsData, ocspData);

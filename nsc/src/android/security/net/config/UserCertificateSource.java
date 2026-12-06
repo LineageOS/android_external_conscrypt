@@ -16,7 +16,7 @@
 
 package android.security.net.config;
 
-import android.annotation.FlaggedApi;
+import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.SystemApi;
 import android.os.UserHandle;
@@ -25,9 +25,7 @@ import java.io.File;
 
 /**
  * {@link CertificateSource} based on the user-installed trusted CA store.
- * @hide
  */
-@FlaggedApi(com.android.org.conscrypt.net.flags.Flags.FLAG_NETWORK_SECURITY_CONFIG)
 @SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)
 public final class UserCertificateSource extends DirectoryCertificateSource {
     private static class NoPreloadHolder {
@@ -51,9 +49,7 @@ public final class UserCertificateSource extends DirectoryCertificateSource {
         return NoPreloadHolder.INSTANCE;
     }
 
-    /**
-     * @hide
-     */
+    @Hide
     @Override
     protected boolean isCertMarkedAsRemoved(String caFile) {
         return false;

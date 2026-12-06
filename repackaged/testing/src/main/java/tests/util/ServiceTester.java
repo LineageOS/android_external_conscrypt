@@ -25,8 +25,10 @@ import java.security.Provider;
 import java.security.Security;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -34,12 +36,10 @@ import java.util.Set;
  * KeyGenerator).
  * <p>
  * An instance of this class may only be used to run one test.
- * @hide This class is not part of the Android public SDK API
  */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 public final class ServiceTester {
-    /**
-     * @hide This class is not part of the Android public SDK API
-     */
+    @android.annotation.Hide // This class is not part of the Android public SDK API
     public interface Test {
         /**
          * Run the test for the given provider and algorithm.  This method should throw an exception
@@ -48,6 +48,57 @@ public final class ServiceTester {
         void test(Provider p, String algorithm) throws Exception;
     }
 
+    private static Provider[] providersToTest;
+
+    /**
+     * Sets the list of providers to be returned by {@link #getProviders()}, {@link
+     * #getProviders(String)}, and {@link #getProviders(Map)}.
+     */
+    public static void setProviders(Provider[] providers) {
+        if (providers.length == 0) {
+            throw new IllegalArgumentException("providers must not be empty");
+        }
+        providersToTest = providers.clone();
+    }
+
+    /**
+     * If {@link #setProviders(Provider[])} has not been called, returns the list of providers from
+     * {@link Security#getProviders()}. Otherwise, returns the list of providers set by {@link
+     * #setProviders(Provider[])}.
+     */
+    public static Provider[] getProviders() {
+        if (providersToTest != null) {
+            return providersToTest.clone();
+        } else {
+            return Security.getProviders();
+        }
+    }
+
+    /**
+     * If {@link #setProviders(Provider[])} has not been called, returns the list of providers from
+     * {@link Security#getProviders(String)}. Otherwise, returns the list of providers set by {@link
+     * #setProviders(Provider[])}.
+     */
+    public static Provider[] getProviders(String filter) {
+        if (providersToTest != null) {
+            return providersToTest.clone();
+        } else {
+            return Security.getProviders(filter);
+        }
+    }
+
+    /**
+     * If {@link #setProviders(Provider[])} has not been called, returns the list of providers from
+     * {@link Security#getProviders(Map)} that support the given service and algorithm. Otherwise,
+     * returns the list of providers set by {@link #setProviders(Provider[])}.
+     */
+    public static Provider[] getProviders(Map<String, String> filter) {
+        if (providersToTest != null) {
+            return providersToTest.clone();
+        } else {
+            return Security.getProviders(filter);
+        }
+    }
     private static final String SEPARATOR = "||";
     private final String service;
     private final Set<Provider> providers = new LinkedHashSet<>();
@@ -151,6 +202,9 @@ public final class ServiceTester {
      * an exception with the details of the failure(s).
      */
     public void run(Test test) {
+        if (providersToTest != null) {
+            Collections.addAll(providers, providersToTest);
+        }
         if (providers.isEmpty()) {
             providers.addAll(Arrays.asList(Security.getProviders()));
         }

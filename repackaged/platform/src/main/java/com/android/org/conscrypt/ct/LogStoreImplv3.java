@@ -56,9 +56,7 @@ import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
-/**
- * @hide This class is not part of the Android public SDK API
- */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @Internal
 public class LogStoreImplv3 implements LogStore {
     private static final Logger logger = Logger.getLogger(LogStoreImplv3.class.getName());
@@ -168,12 +166,7 @@ public class LogStoreImplv3 implements LogStore {
 
     @Override
     public int getCompatVersion() {
-        // If we are loaded or initialized, it means the expected compatibility
-        // version was found.
-        if (state == State.LOADED || state == State.COMPLIANT || state == State.NON_COMPLIANT) {
-            return COMPAT_VERSION;
-        }
-        return 0;
+        return COMPAT_VERSION;
     }
 
     @Override

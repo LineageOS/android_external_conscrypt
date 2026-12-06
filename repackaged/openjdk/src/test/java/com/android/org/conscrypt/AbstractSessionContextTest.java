@@ -24,18 +24,13 @@ import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 import org.junit.Before;
 import org.junit.Test;
 
-import java.security.cert.Certificate;
-
 import javax.net.ssl.SSLSession;
 
-/**
- * @hide This class is not part of the Android public SDK API
- */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 public abstract class AbstractSessionContextTest<T extends AbstractSessionContext> {
     private T context;
 

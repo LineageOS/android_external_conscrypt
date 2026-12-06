@@ -18,6 +18,7 @@ package android.security.net.config;
 
 import static com.android.org.conscrypt.net.flags.Flags.networkSecurityConfigLocalhost;
 
+import android.annotation.Hide;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.res.Resources;
@@ -43,9 +44,8 @@ import java.util.Set;
 
 /**
  * {@link ConfigSource} based on an XML configuration file.
- *
- * @hide
  */
+@Hide
 public class XmlConfigSource implements ConfigSource {
     private static final int CONFIG_BASE = 0;
     private static final int CONFIG_DOMAIN = 1;
@@ -57,7 +57,7 @@ public class XmlConfigSource implements ConfigSource {
     private final ApplicationInfo mApplicationInfo;
 
     private boolean mInitialized;
-    private NetworkSecurityConfig mDefaultConfig;
+    private NetworkSecurityConfig mBaseConfig;
     private NetworkSecurityConfig mLocalhostConfig;
     private Set<Pair<Domain, NetworkSecurityConfig>> mDomainMap;
     private Context mContext;
@@ -77,9 +77,9 @@ public class XmlConfigSource implements ConfigSource {
     }
 
     @Override
-    public NetworkSecurityConfig getDefaultConfig() {
+    public NetworkSecurityConfig getBaseConfig() {
         ensureInitialized();
-        return mDefaultConfig;
+        return mBaseConfig;
     }
 
     @Override
@@ -279,10 +279,7 @@ public class XmlConfigSource implements ConfigSource {
         // handle the rest.
         for (int i = 0; i < parser.getAttributeCount(); i++) {
             String name = parser.getAttributeName(i);
-            if ("hstsEnforced".equals(name)) {
-                builder.setHstsEnforced(parser.getAttributeBooleanValue(
-                        i, NetworkSecurityConfig.DEFAULT_HSTS_ENFORCED));
-            } else if ("cleartextTrafficPermitted".equals(name)) {
+            if ("cleartextTrafficPermitted".equals(name)) {
                 builder.setCleartextTrafficPermitted(parser.getAttributeBooleanValue(
                         i, NetworkSecurityConfig.DEFAULT_CLEARTEXT_TRAFFIC_PERMITTED));
             }
@@ -406,7 +403,7 @@ public class XmlConfigSource implements ConfigSource {
         // Use the platform default as the parent of the base config for any values not provided
         // there. If there is no base config use the platform default.
         NetworkSecurityConfig.Builder platformDefaultBuilder =
-                NetworkSecurityConfig.getDefaultBuilder(mApplicationInfo);
+                NetworkSecurityConfig.createBaseConfigBuilder(mApplicationInfo);
         addDebugAnchorsIfNeeded(debugConfigBuilder, platformDefaultBuilder);
         if (baseConfigBuilder != null) {
             baseConfigBuilder.setParent(platformDefaultBuilder);
@@ -441,12 +438,12 @@ public class XmlConfigSource implements ConfigSource {
         }
         if (networkSecurityConfigLocalhost() && !isLocalhostDefined) {
             NetworkSecurityConfig.Builder localhostBuilder =
-                    NetworkSecurityConfig.getLocalhostBuilder();
+                    NetworkSecurityConfig.createLocalhostConfigBuilder();
             addDebugAnchorsIfNeeded(debugConfigBuilder, localhostBuilder);
             localhostBuilder.setParent(baseConfigBuilder);
             mLocalhostConfig = localhostBuilder.build();
         }
-        mDefaultConfig = baseConfigBuilder.build();
+        mBaseConfig = baseConfigBuilder.build();
         mDomainMap = configs;
     }
 

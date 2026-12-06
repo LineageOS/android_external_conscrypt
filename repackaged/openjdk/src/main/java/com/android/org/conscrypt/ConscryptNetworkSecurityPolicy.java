@@ -21,11 +21,10 @@ import com.android.org.conscrypt.metrics.CertificateTransparencyVerificationReas
 
 /**
  * A default NetworkSecurityPolicy for OpenJDK.
- * @hide This class is not part of the Android public SDK API
  */
-@android.annotation.
-FlaggedApi(com.android.org.conscrypt.net.flags.Flags.FLAG_CERTIFICATE_TRANSPARENCY_DEFAULT_ENABLED)
+@android.annotation.SystemApi(client = android.annotation.SystemApi.Client.MODULE_LIBRARIES)
 @libcore.api.CorePlatformApi(status = libcore.api.CorePlatformApi.Status.STABLE)
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @Internal
 public class ConscryptNetworkSecurityPolicy implements NetworkSecurityPolicy {
     public static ConscryptNetworkSecurityPolicy getDefault() {

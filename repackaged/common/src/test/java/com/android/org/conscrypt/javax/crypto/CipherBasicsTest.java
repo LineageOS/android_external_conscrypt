@@ -37,7 +37,6 @@ import java.security.InvalidKeyException;
 import java.security.Key;
 import java.security.NoSuchAlgorithmException;
 import java.security.Provider;
-import java.security.Security;
 import java.security.spec.AlgorithmParameterSpec;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -49,12 +48,14 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
+import tests.util.ServiceTester;
+
 /**
  * Test for basic compliance for ciphers.  This test uses reference vectors produced by
  * standards bodies and confirms that all implementations produce the correct answer
  * for the given inputs.
- * @hide This class is not part of the Android public SDK API
  */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @RunWith(JUnit4.class)
 public final class CipherBasicsTest {
     private static final Map<String, String> BASIC_CIPHER_TO_TEST_DATA = new HashMap<>();
@@ -205,7 +206,7 @@ public final class CipherBasicsTest {
 
     @Test
     public void testBasicEncryption() throws Exception {
-        for (Provider p : Security.getProviders()) {
+        for (Provider p : ServiceTester.getProviders()) {
             for (Map.Entry<String, String> entry : BASIC_CIPHER_TO_TEST_DATA.entrySet()) {
                 String transformation = entry.getKey();
 
@@ -366,7 +367,7 @@ public final class CipherBasicsTest {
     @Test
     public void testAeadEncryption() throws Exception {
         TestUtils.assumeAEADAvailable();
-        for (Provider p : Security.getProviders()) {
+        for (Provider p : ServiceTester.getProviders()) {
             for (Map.Entry<String, String> entry : AEAD_CIPHER_TO_TEST_DATA.entrySet()) {
                 String transformation = entry.getKey();
 

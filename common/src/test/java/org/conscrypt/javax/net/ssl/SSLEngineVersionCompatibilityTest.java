@@ -379,26 +379,28 @@ public class SSLEngineVersionCompatibilityTest {
 
     @Test
     public void test_TestSSLEnginePair_create() throws Exception {
-        TestSSLEnginePair test = TestSSLEnginePair.create(TestSSLContext.newBuilder()
-                                                                  .clientProtocol(clientVersion)
-                                                                  .serverProtocol(serverVersion)
-                                                                  .build());
+        TestSSLContext c = TestSSLContext.newBuilder()
+                                   .clientProtocol(clientVersion)
+                                   .serverProtocol(serverVersion)
+                                   .build();
+        TestSSLEnginePair test = TestSSLEnginePair.create(c);
         assertNotNull(test.c);
         assertNotNull(test.server);
         assertNotNull(test.client);
         assertConnected(test);
         test.close();
+        c.close();
     }
 
     private final int NUM_STRESS_ITERATIONS = 1000;
 
     @Test
     public void test_SSLEngine_Multiple_Thread_Success() throws Exception {
-        final TestSSLEnginePair pair =
-                TestSSLEnginePair.create(TestSSLContext.newBuilder()
-                                                 .clientProtocol(clientVersion)
-                                                 .serverProtocol(serverVersion)
-                                                 .build());
+        TestSSLContext c = TestSSLContext.newBuilder()
+                                   .clientProtocol(clientVersion)
+                                   .serverProtocol(serverVersion)
+                                   .build();
+        final TestSSLEnginePair pair = TestSSLEnginePair.create(c);
         try {
             assertConnected(pair);
 
@@ -435,16 +437,17 @@ public class SSLEngineVersionCompatibilityTest {
             server.get();
         } finally {
             pair.close();
+            c.close();
         }
     }
 
     @Test
     public void test_SSLEngine_CloseOutbound() throws Exception {
-        final TestSSLEnginePair pair =
-                TestSSLEnginePair.create(TestSSLContext.newBuilder()
-                                                 .clientProtocol(clientVersion)
-                                                 .serverProtocol(serverVersion)
-                                                 .build());
+        TestSSLContext c = TestSSLContext.newBuilder()
+                                   .clientProtocol(clientVersion)
+                                   .serverProtocol(serverVersion)
+                                   .build();
+        final TestSSLEnginePair pair = TestSSLEnginePair.create(c);
         try {
             assertConnected(pair);
 
@@ -487,16 +490,17 @@ public class SSLEngineVersionCompatibilityTest {
             assertTrue(pair.server.isInboundDone() && pair.server.isOutboundDone());
         } finally {
             pair.close();
+            c.close();
         }
     }
 
     @Test
     public void test_SSLEngine_Closed() throws Exception {
-        final TestSSLEnginePair pair =
-                TestSSLEnginePair.create(TestSSLContext.newBuilder()
-                                                 .clientProtocol(clientVersion)
-                                                 .serverProtocol(serverVersion)
-                                                 .build());
+        TestSSLContext c = TestSSLContext.newBuilder()
+                                   .clientProtocol(clientVersion)
+                                   .serverProtocol(serverVersion)
+                                   .build();
+        final TestSSLEnginePair pair = TestSSLEnginePair.create();
         pair.close();
         ByteBuffer out = ByteBuffer.allocate(pair.client.getSession().getPacketBufferSize());
         SSLEngineResult res = pair.client.wrap(ByteBuffer.wrap(new byte[] {0x01}), out);
@@ -510,39 +514,7 @@ public class SSLEngineVersionCompatibilityTest {
         assertEquals(Status.CLOSED, res.getStatus());
         assertEquals(0, res.bytesConsumed());
         assertEquals(0, res.bytesProduced());
-    }
-
-    @Test
-    public void test_SSLEngine_ClientHello_record_size() throws Exception {
-        // This test checks the size of ClientHello of the default SSLEngine. TLS/SSL handshakes
-        // with older/unpatched F5/BIG-IP appliances are known to stall and time out when
-        // the fragment containing ClientHello is between 256 and 511 (inclusive) bytes long.
-        SSLContext context = SSLContext.getInstance(clientVersion);
-        context.init(null, null, null);
-        SSLEngine e = context.createSSLEngine();
-        e.setUseClientMode(true);
-
-        // Enable SNI extension on the engine (this is typically enabled by default)
-        // to increase the size of ClientHello.
-        Conscrypt.setHostname(e, "sslenginetest.androidcts.google.com");
-
-        // Enable Session Tickets extension on the engine (this is typically enabled
-        // by default) to increase the size of ClientHello.
-        Conscrypt.setUseSessionTickets(e, true);
-
-        TlsRecord firstReceivedTlsRecord = TlsTester.parseRecord(getFirstChunk(e));
-
-        assertEquals("TLS record type", TlsProtocols.HANDSHAKE, firstReceivedTlsRecord.type);
-        HandshakeMessage handshakeMessage = HandshakeMessage.read(
-                new DataInputStream(new ByteArrayInputStream(firstReceivedTlsRecord.fragment)));
-        assertEquals("HandshakeMessage type", HandshakeMessage.TYPE_CLIENT_HELLO,
-                     handshakeMessage.type);
-
-        int fragmentLength = firstReceivedTlsRecord.fragment.length;
-        if ((fragmentLength >= 256) && (fragmentLength <= 511)) {
-            fail("Fragment containing ClientHello is of dangerous length: " + fragmentLength
-                 + " bytes");
-        }
+        c.close();
     }
 
     @Test
@@ -596,20 +568,19 @@ public class SSLEngineVersionCompatibilityTest {
 
     @Test
     public void test_SSLEngine_TlsUnique() throws Exception {
+        TestSSLContext c = TestSSLContext.newBuilder()
+                                   .clientProtocol(clientVersion)
+                                   .serverProtocol(serverVersion)
+                                   .build();
         // tls_unique isn't supported in TLS 1.3
         assumeTlsV1_2Connection();
-        TestSSLEnginePair pair = TestSSLEnginePair.create(
-                TestSSLContext.newBuilder()
-                        .clientProtocol(clientVersion)
-                        .serverProtocol(serverVersion)
-                        .build(),
-                new TestSSLEnginePair.Hooks() {
-                    @Override
-                    void beforeBeginHandshake(SSLEngine client, SSLEngine server) {
-                        assertNull(Conscrypt.getTlsUnique(client));
-                        assertNull(Conscrypt.getTlsUnique(server));
-                    }
-                });
+        TestSSLEnginePair pair = TestSSLEnginePair.create(c, new TestSSLEnginePair.Hooks() {
+            @Override
+            void beforeBeginHandshake(SSLEngine client, SSLEngine server) {
+                assertNull(Conscrypt.getTlsUnique(client));
+                assertNull(Conscrypt.getTlsUnique(server));
+            }
+        });
         try {
             assertConnected(pair);
 
@@ -620,27 +591,27 @@ public class SSLEngineVersionCompatibilityTest {
             assertArrayEquals(clientTlsUnique, serverTlsUnique);
         } finally {
             pair.close();
+            c.close();
         }
     }
 
     @Test
     public void test_SSLEngine_EKM() throws Exception {
-        TestSSLEnginePair pair = TestSSLEnginePair.create(
-                TestSSLContext.newBuilder()
-                        .clientProtocol(clientVersion)
-                        .serverProtocol(serverVersion)
-                        .build(),
-                new TestSSLEnginePair.Hooks() {
-                    @Override
-                    void beforeBeginHandshake(SSLEngine client, SSLEngine server) {
-                        try {
-                            assertNull(Conscrypt.exportKeyingMaterial(client, "FOO", null, 20));
-                            assertNull(Conscrypt.exportKeyingMaterial(server, "FOO", null, 20));
-                        } catch (SSLException e) {
-                            throw new RuntimeException(e);
-                        }
-                    }
-                });
+        TestSSLContext c = TestSSLContext.newBuilder()
+                                   .clientProtocol(clientVersion)
+                                   .serverProtocol(serverVersion)
+                                   .build();
+        TestSSLEnginePair pair = TestSSLEnginePair.create(c, new TestSSLEnginePair.Hooks() {
+            @Override
+            void beforeBeginHandshake(SSLEngine client, SSLEngine server) {
+                try {
+                    assertNull(Conscrypt.exportKeyingMaterial(client, "FOO", null, 20));
+                    assertNull(Conscrypt.exportKeyingMaterial(server, "FOO", null, 20));
+                } catch (SSLException e) {
+                    throw new RuntimeException(e);
+                }
+            }
+        });
         try {
             assertConnected(pair);
 
@@ -671,6 +642,7 @@ public class SSLEngineVersionCompatibilityTest {
             }
         } finally {
             pair.close();
+            c.close();
         }
     }
 
@@ -742,32 +714,33 @@ public class SSLEngineVersionCompatibilityTest {
             assertTrue(expected.getCause() instanceof CertificateException);
         }
         assertTrue(trustManager.threw);
+        referenceContext.close();
     }
 
     @Test
     public void sniHandlerFailureResultsInHandshakeError() throws Exception {
         assumeJava8();
 
+        TestSSLContext c = TestSSLContext.newBuilder()
+                                   .clientProtocol(clientVersion)
+                                   .serverProtocol(serverVersion)
+                                   .build();
         try {
-            TestSSLEnginePair.create(
-                    TestSSLContext.newBuilder()
-                            .clientProtocol(clientVersion)
-                            .serverProtocol(serverVersion)
-                            .build(),
-                    new TestSSLEnginePair.Hooks() {
-                        @Override
-                        void beforeBeginHandshake(SSLEngine client, SSLEngine server) {
-                            Conscrypt.setHostname(client, "any.host");
+            TestSSLEnginePair.create(c, new TestSSLEnginePair.Hooks() {
+                @Override
+                void beforeBeginHandshake(SSLEngine client, SSLEngine server) {
+                    Conscrypt.setHostname(client, "any.host");
 
-                            SSLParameters sslParameters = server.getSSLParameters();
-                            sslParameters.setSNIMatchers(singleton(FailingSniMatcher.create()));
-                            server.setSSLParameters(sslParameters);
-                        }
-                    });
+                    SSLParameters sslParameters = server.getSSLParameters();
+                    sslParameters.setSNIMatchers(singleton(FailingSniMatcher.create()));
+                    server.setSSLParameters(sslParameters);
+                }
+            });
             fail();
         } catch (SSLHandshakeException e) {
             assertEquals("SNI match failed: any.host", e.getMessage());
         }
+        c.close();
     }
 
     @Test

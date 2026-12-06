@@ -36,8 +36,8 @@ import javax.net.ssl.TrustManager;
  * OpenSSL-backed SSLContext service provider interface.
  *
  * <p>Public to allow contruction via the provider framework.
- * @hide This class is not part of the Android public SDK API
  */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @Internal
 public abstract class OpenSSLContextImpl extends SSLContextSpi {
     /**
@@ -68,11 +68,6 @@ public abstract class OpenSSLContextImpl extends SSLContextSpi {
         this.protocols = protocols;
         clientSessionContext = new ClientSessionContext();
         serverSessionContext = new ServerSessionContext();
-    }
-
-    @android.compat.annotation.UnsupportedAppUsage
-    private OpenSSLContextImpl() throws GeneralSecurityException, IOException {
-        this(NativeCrypto.TLSV13_PROTOCOLS, true);
     }
 
     /**
@@ -172,8 +167,8 @@ public abstract class OpenSSLContextImpl extends SSLContextSpi {
 
     /**
      * Public to allow construction via the provider framework.
-     * @hide This class is not part of the Android public SDK API
      */
+    @android.annotation.Hide // This class is not part of the Android public SDK API
     public static final class TLSv13 extends OpenSSLContextImpl {
         public TLSv13() {
             super(NativeCrypto.TLSV13_PROTOCOLS);
@@ -182,8 +177,8 @@ public abstract class OpenSSLContextImpl extends SSLContextSpi {
 
     /**
      * Public to allow construction via the provider framework.
-     * @hide This class is not part of the Android public SDK API
      */
+    @android.annotation.Hide // This class is not part of the Android public SDK API
     public static final class TLSv12 extends OpenSSLContextImpl {
         @android.compat.annotation.UnsupportedAppUsage
         public TLSv12() {
@@ -193,8 +188,8 @@ public abstract class OpenSSLContextImpl extends SSLContextSpi {
 
     /**
      * Public to allow construction via the provider framework.
-     * @hide This class is not part of the Android public SDK API
      */
+    @android.annotation.Hide // This class is not part of the Android public SDK API
     public static final class TLSv11 extends OpenSSLContextImpl {
         public TLSv11() {
             super(NativeCrypto.TLSV11_PROTOCOLS);
@@ -203,8 +198,8 @@ public abstract class OpenSSLContextImpl extends SSLContextSpi {
 
     /**
      * Public to allow construction via the provider framework.
-     * @hide This class is not part of the Android public SDK API
      */
+    @android.annotation.Hide // This class is not part of the Android public SDK API
     public static final class TLSv1 extends OpenSSLContextImpl {
         public TLSv1() {
             super(NativeCrypto.TLSV1_PROTOCOLS);

@@ -16,8 +16,7 @@
 
 package android.security.net.config;
 
-import static com.android.org.conscrypt.net.flags.Flags.certificateTransparencyDefaultEnabled;
-
+import android.annotation.Hide;
 import android.compat.annotation.UnsupportedAppUsage;
 
 import com.android.org.conscrypt.ConscryptNetworkSecurityPolicy;
@@ -43,18 +42,20 @@ import javax.net.ssl.X509ExtendedTrustManager;
  * Note that if the {@code ApplicationConfig} has per-domain configurations the hostname aware
  * {@link #checkServerTrusted(X509Certificate[], String String)} must be used instead of the normal
  * non-aware call.
- *
- * @hide
  */
+@Hide
 public class RootTrustManager
         extends X509ExtendedTrustManager implements ConscryptX509TrustManager {
     private final ApplicationConfig mConfig;
+    private ConscryptNetworkSecurityPolicy mPolicy;
 
     public RootTrustManager(ApplicationConfig config) {
         if (config == null) {
             throw new NullPointerException("config must not be null");
         }
         mConfig = config;
+
+        mPolicy = new ConscryptNetworkSecurityPolicy(new ConfigNetworkSecurityPolicy(mConfig));
     }
 
     @Override
@@ -154,11 +155,14 @@ public class RootTrustManager
     /**
      * This interface is used by Conscrypt, do not modify without modifying those callers.
      */
+    @Override
     public ConscryptNetworkSecurityPolicy getNetworkSecurityPolicy() {
-        if (certificateTransparencyDefaultEnabled()) {
-            return new ConscryptNetworkSecurityPolicy(new ConfigNetworkSecurityPolicy(mConfig));
-        }
-        return null;
+        return mPolicy;
+    }
+
+    @Override
+    public void setNetworkSecurityPolicy(ConscryptNetworkSecurityPolicy policy) {
+        this.mPolicy = policy;
     }
 
     @Override

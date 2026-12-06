@@ -19,13 +19,12 @@ package com.android.org.conscrypt.ct;
 
 import com.android.org.conscrypt.Internal;
 
-/**
- * @hide This class is not part of the Android public SDK API
- */
+@android.annotation.Hide // This class is not part of the Android public SDK API
 @Internal
 public enum PolicyCompliance {
     COMPLY,
     NOT_ENOUGH_SCTS,
+
     NOT_ENOUGH_DIVERSE_SCTS,
     NO_RFC6962_LOG
 }

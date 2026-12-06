@@ -204,23 +204,33 @@ public class TlsEncryptedClientHelloHandshake {
         }
 
         private UsageReason calculateUsageReason() {
-            if (opts == null) {
+            if (policy == null || opts == null) {
+                // If policy is null, we can't access the NSC settings so no UsageReason can be
+                // determined. This may happen if the socket closes before the policy can be set.
                 // If opts is null, we aren't using ECH so no UsageReason needed.
                 return UsageReason.UNKNOWN;
             }
 
             if (policy.getDomainEncryptionMode("") == DomainEncryptionMode.OPPORTUNISTIC ||
-                policy.getDomainEncryptionMode(hostname) == DomainEncryptionMode.OPPORTUNISTIC) {
+                policy.getDomainEncryptionMode(hostname) == DomainEncryptionMode.OPPORTUNISTIC ||
+                policy.getDomainEncryptionMode("") == DomainEncryptionMode.ENABLED ||
+                policy.getDomainEncryptionMode(hostname) == DomainEncryptionMode.ENABLED) {
+                // ECH mode was default opportunistic for 26Q2, and default enabled for 26Q4 onwards
                 return UsageReason.DEFAULT;
             }
 
-            return (policy.getDomainEncryptionMode("") == DomainEncryptionMode.ENABLED ||
-                    policy.getDomainEncryptionMode("") == DomainEncryptionMode.REQUIRED)
+            return policy.getDomainEncryptionMode("") == DomainEncryptionMode.REQUIRED
                     ? UsageReason.NSC_APP_OPT_IN
                     : UsageReason.NSC_DOMAIN_OPT_IN;
         }
 
         private SkipReason calculateSkipReason() {
+            if (policy == null) {
+                // If policy is null, we can't access the NSC settings so no SkipReason can be
+                // determined. This may happen if the socket closes before the policy can be set.
+                return SkipReason.UNKNOWN;
+            }
+
             if (opts == null) {
                 return policy.getDomainEncryptionMode("") == DomainEncryptionMode.DISABLED
                         ? SkipReason.NSC_APP_OPT_OUT

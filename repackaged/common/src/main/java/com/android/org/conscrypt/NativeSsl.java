@@ -295,8 +295,6 @@ final class NativeSsl {
                 return NativeConstants.NID_secp521r1;
             case "X25519MLKEM768":
                 return NativeConstants.NID_X25519MLKEM768;
-            case "X25519Kyber768Draft00":
-                return NativeConstants.NID_X25519Kyber768Draft00;
             case "MLKEM1024":
                 return NativeConstants.NID_ML_KEM_1024;
             default:
@@ -339,9 +337,11 @@ final class NativeSsl {
         return toBoringSslGroups(namedGroups);
     }
 
+    private static final int[] DEFAULT_NAMED_GROUPS =
+            toBoringSslGroups(new String[] {"X25519", "P-256", "P-384"});
+
     private static void setDefaultNamedGroups(long ssl, NativeSsl sslHolder) {
-        // When the groups list is empty, the default named groups are used.
-        NativeCrypto.SSL_set1_groups(ssl, sslHolder, new int[0]);
+        NativeCrypto.SSL_set1_groups(ssl, sslHolder, DEFAULT_NAMED_GROUPS);
     }
 
     void initialize(String hostname) throws IOException {
@@ -397,14 +397,14 @@ final class NativeSsl {
             NativeCrypto.SSL_set1_groups(ssl, this, toBoringSslGroups(paramsNamedGroups));
         } else {
             // Use default named group.
-            String namedGroupsProperty = System.getProperty("jdk.tls.namedGroups");
-            if (namedGroupsProperty == null || namedGroupsProperty.isEmpty()) {
-                // If the property is not set or empty, use the default named groups. See:
+            int[] parsedNamedGroups = getParsedTlsNamedGroupsPropertyOrNull();
+            if (parsedNamedGroups == null) {
+                // The jdk.tls.namedGroups property has not been set or is empty. We have to use the
+                // default named groups. See:
                 // https://docs.oracle.com/javase/8/docs/technotes/guides/security/jsse/JSSERefGuide.html
                 setDefaultNamedGroups(ssl, this);
             } else {
-                int[] groups = parseNamedGroupsProperty(namedGroupsProperty);
-                NativeCrypto.SSL_set1_groups(ssl, this, groups);
+                NativeCrypto.SSL_set1_groups(ssl, this, parsedNamedGroups);
             }
         }
 
@@ -490,54 +490,10 @@ final class NativeSsl {
         return keyTypes;
     }
 
-    // TODO(nathanmittler): Remove once after we switch to the engine socket.
-    void doHandshake(FileDescriptor fd, int timeoutMillis)
-            throws CertificateException, IOException {
-        lock.readLock().lock();
-        try {
-            if (isClosed() || fd == null || !fd.valid()) {
-                throw new SocketException("Socket is closed");
-            }
-            NativeCrypto.SSL_do_handshake(ssl, this, fd, handshakeCallbacks, timeoutMillis);
-        } finally {
-            lock.readLock().unlock();
-        }
-    }
-
     int doHandshake() throws IOException {
         lock.readLock().lock();
         try {
             return NativeCrypto.ENGINE_SSL_do_handshake(ssl, this, handshakeCallbacks);
-        } finally {
-            lock.readLock().unlock();
-        }
-    }
-
-    // TODO(nathanmittler): Remove once after we switch to the engine socket.
-    int read(FileDescriptor fd, byte[] buf, int offset, int len, int timeoutMillis)
-            throws IOException {
-        lock.readLock().lock();
-        try {
-            if (isClosed() || fd == null || !fd.valid()) {
-                throw new SocketException("Socket is closed");
-            }
-            return NativeCrypto.SSL_read(ssl, this, fd, handshakeCallbacks, buf, offset, len,
-                                         timeoutMillis);
-        } finally {
-            lock.readLock().unlock();
-        }
-    }
-
-    // TODO(nathanmittler): Remove once after we switch to the engine socket.
-    void write(FileDescriptor fd, byte[] buf, int offset, int len, int timeoutMillis)
-            throws IOException {
-        lock.readLock().lock();
-        try {
-            if (isClosed() || fd == null || !fd.valid()) {
-                throw new SocketException("Socket is closed");
-            }
-            NativeCrypto.SSL_write(ssl, this, fd, handshakeCallbacks, buf, offset, len,
-                                   timeoutMillis);
         } finally {
             lock.readLock().unlock();
         }
@@ -569,10 +525,8 @@ final class NativeSsl {
 
     private void enableEchBasedOnPolicy(String hostname) throws SSLException {
         EchOptions opts = parameters.getEchOptions(hostname);
-        echHandshakeBuilder
-            .setEchOptions(opts)
-            .setHostname(hostname)
-            .setPolicy(parameters.getPolicy());
+        echHandshakeBuilder.setEchOptions(opts).setHostname(hostname).setPolicy(
+                parameters.getPolicy());
 
         if (opts == null) {
             return;
@@ -644,11 +598,6 @@ final class NativeSsl {
 
     void interrupt() {
         NativeCrypto.SSL_interrupt(ssl, this);
-    }
-
-    // TODO(nathanmittler): Remove once after we switch to the engine socket.
-    void shutdown(FileDescriptor fd) throws IOException {
-        NativeCrypto.SSL_shutdown(ssl, this, fd, handshakeCallbacks);
     }
 
     void shutdown() throws IOException {
@@ -820,5 +769,47 @@ final class NativeSsl {
                 lock.writeLock().unlock();
             }
         }
+    }
+
+    /**
+     * Returns the parsed value of the "jdk.tls.namedGroups" property.
+     *
+     * <p>Is null if the property is not set or empty.
+     */
+    static synchronized int[] getParsedTlsNamedGroupsPropertyOrNull() {
+        try {
+            parseTlsNamedGroupsProperty();
+        } catch (IllegalArgumentException e) {
+            // This may happen if the user set the property to an invalid value.
+            // Since the last time the property was parsed successfully. We ignore it
+            // and return the previously parsed value.
+        }
+        return parsedTlsNamedGroupsProperty;
+    }
+
+    private static int[] parsedTlsNamedGroupsProperty = null;
+    private static String unparsedTlsNamedGroupsProperty = "";
+
+    /**
+     * Parses the "jdk.tls.namedGroups" property and stores the result in {@code
+     * parsedTlsNamedGroupsProperty}.
+     *
+     * <p>May throw an {@link IllegalArgumentException} if the property contains invalid values.
+     */
+    static synchronized void parseTlsNamedGroupsProperty() {
+        String property = System.getProperty("jdk.tls.namedGroups");
+        if (property == null || property.isEmpty()) {
+            parsedTlsNamedGroupsProperty = null;
+            unparsedTlsNamedGroupsProperty = "";
+        } else {
+            if (!property.equals(unparsedTlsNamedGroupsProperty)) {
+                unparsedTlsNamedGroupsProperty = property;
+                parsedTlsNamedGroupsProperty = parseNamedGroupsProperty(property);
+            }
+        }
+    }
+
+    static {
+        parseTlsNamedGroupsProperty();
     }
 }
