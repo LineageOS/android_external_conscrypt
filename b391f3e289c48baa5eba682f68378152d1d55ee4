@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "d15a90f7_c73e94f9",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 1
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 16185
+      },
+      "writtenOn": "2026-12-17T04:15:37Z",
+      "side": 1,
+      "message": "I will leave these ones to mike, as this deviates hard from AOSP.",
+      "revId": "b391f3e289c48baa5eba682f68378152d1d55ee4",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    }
+  ]
+}
